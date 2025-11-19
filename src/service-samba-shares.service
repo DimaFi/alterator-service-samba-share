@@ -38,14 +38,8 @@ type = "string"
 [parameters.shares.properties.access_type]
 display_name.en = "Access Type"
 display_name.ru = "Тип доступа"
-type = "enum"
-default = "ro"
-[parameters.shares.properties.access_type.values.ro]
-display_name.en = "Read-only"
-display_name.ru = "Только чтение"
-[parameters.shares.properties.access_type.values.rw]
-display_name.en = "Read/Write"
-display_name.ru = "Чтение и запись"
+type = "string"
+
 
 [parameters.shares.properties.enabled]
 display_name.en = "Enabled"
@@ -67,6 +61,7 @@ comment.ru = "Выберите одно: Создать, Изменить или
 type = "enum"
 default = "create"
 context = ["configure"]
+required = ["configure"]
 
 [parameters.operation.values.create]
 display_name.en = "Create"

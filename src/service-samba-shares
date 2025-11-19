@@ -65,15 +65,17 @@ EOF
 # If the --help or -h flag is passed, print help and exit.
 [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]] && show_usage
 
-
 LOG_FILE="/var/log/samba-shares.log"
 
 log() {
   echo "[$(date '+%Y-%m-%d %H:%M:%S')] [PID:$$] $1" >> "$LOG_FILE"
 }
 
+release_lock() {
+  :
+}
+
 error() {
-  log "ERROR: $1"
   echo "{\"status\": \"error\", \"message\": \"$1\"}"
   release_lock
   exit 1
@@ -370,14 +372,25 @@ EOF
   log "Running: systemctl restart smb.service"
   timeout 15 systemctl restart smb.service >> "$LOG_FILE" 2>&1 || error "Couldn't restart smb.service"
 
-
   local deployed started
   systemctl is-active smb.service >/dev/null 2>&1 && deployed=true || deployed=false
   systemctl is-active smb.service >/dev/null 2>&1 && started=true || started=false
 
   local shares_json
   shares_json=$(augment_shares_with_owner "$(get_samba_shares)")
-  echo '{"Shared folder successfully created"}'
+
+cat <<EOF
+{
+  "status": "created",
+  "deployed": $deployed,
+  "started": $started,
+  "shares": $shares_json,
+  "message": {
+    "ru": "Общая папка успешно создана",
+    "en": "Shared folder successfully created"
+  }
+}
+EOF
 }
 
 delete_share() {
@@ -432,10 +445,6 @@ delete_share() {
     error "Configuration error after deletion (testparm failed)"
   fi
 
-  local deployed started
-  systemctl is-active smb.service >/dev/null 2>&1 && deployed=true || deployed=false
-  systemctl is-active smb.service >/dev/null 2>&1 && started=true || started=false
-
   mv "$TMP" /etc/samba/smb.conf || { rm -f "$TMP"; error "Failed to update smb.conf"; }
   chmod 644 /etc/samba/smb.conf || true
 
@@ -445,7 +454,17 @@ delete_share() {
 
   local shares_json
   shares_json=$(augment_shares_with_owner "$(get_samba_shares)")
-  echo '{"Shared folder successfully removed from configuration"}'
+
+  echo "{
+    \"status\": \"deleted\",
+    \"deployed\": $(systemctl is-active smb.service >/dev/null && echo true || echo false),
+    \"started\":  $(systemctl is-active smb.service >/dev/null && echo true || echo false),
+    \"shares\": $shares_json,
+    \"message\": {
+      \"ru\": \"Общая папка успешно удалена из конфигурации\",
+      \"en\": \"Shared folder successfully removed from configuration\"
+    }
+  }"
 }
 
 update_share() {
@@ -611,15 +630,28 @@ deploy_samba_share() {
     cp /etc/samba/smb.conf "$original" || error "Couldn't save the original one smb.conf"
   fi
 
-  systemctl enable --now smb nmb &>> "$LOG_FILE" || error "Failed to activate services Samba"
+  systemctl enable --now smb nmb || error "Failed to activate services Samba"
   ! systemctl is-active smb nmb >/dev/null && error "The services have not moved to an active state"
 
   if command -v alterator-announce >/dev/null 2>&1; then
-    alte
-    rator-announce "samba_shares" "deployed" || true
+    alterator-announce "samba_shares" "deployed" || true
   fi
-  echo '{"Samba successfully deployed. You can now share folders through the 'Settings' menu in alt-services."}'
-  }
+
+  echo "{
+    \"status\": \"deployed\",
+    \"state\": \"deployed\",
+    \"deployed\": true,
+    \"started\": true,
+    \"services\": {
+      \"smb\": \"active\",
+      \"nmb\": \"active\"
+    },
+    \"message\": {
+      \"ru\": \"Samba успешно развернут. Теперь вы можете предоставить общий доступ к папкам через меню «Настройка» в alt-services.\",
+      \"en\": \"Samba successfully deployed. You can now share folders through the 'Settings' menu in alt-services.\"
+    }
+  }"
+}
 
 undeploy_samba_share() {
   local ts 
@@ -670,7 +702,23 @@ undeploy_samba_share() {
     log "Original smb.conf not found, restore skipped"
   fi
 
-  echo '{"Samba disabled, smb.conf restored"}'
+
+  echo "{
+    \"status\": \"undeployed\",
+    \"deployed\": false,
+    \"started\": false,
+    \"services\": { \"smb\": \"disabled\", \"nmb\": \"disabled\" },
+    \"auto_backup\": {
+      \"name\": \"${bname}\",
+      \"status\": \"${bstatus:-unknown}\",
+      \"config\": \"${bcfg:-null}\",
+      \"data\": ${bdata:+\"$bdata\"}
+    },
+    \"message\": {
+      \"ru\": \"Samba отключен, smb.conf восстановлен. Создан авто-бэкап перед undeploy.\",
+      \"en\": \"Samba disabled, smb.conf restored. Auto-backup created before undeploy.\"
+    }
+  }"
 }
 
 start_samba_share() {
@@ -682,9 +730,15 @@ start_samba_share() {
   timeout 15 systemctl start nmb.service >> "$LOG_FILE" 2>&1 || true
 
   local shares_json
-
-  shares_json=$(get_samba_shares)
-  echo '{"Samba service started"}'
+  shares_json=$(augment_shares_with_owner "$(get_samba_shares)")
+  echo "{
+    \"status\": \"started\",
+    \"shares\": $shares_json,
+    \"message\": {
+      \"ru\": \"Служба Samba запущена\",
+      \"en\": \"Samba service started\"
+    }
+  }"
 }
 
 stop_samba_share() {
@@ -695,47 +749,63 @@ stop_samba_share() {
   sleep 0.3
 
   local shares_json
-
-  shares_json=$(get_samba_shares)
-  echo '{"Samba service stopped"}'
+  shares_json=$(augment_shares_with_owner "$(get_samba_shares)")
+  echo "{
+    \"status\": \"stopped\",
+    \"shares\": $shares_json,
+    \"message\": {
+      \"ru\": \"Службы Samba остановлены\",
+      \"en\": \"Samba services stopped\"
+    }
+  }"
 }
-
 
 status_samba_share() {
   local smb_status 
   local nmb_status 
   local state 
-  local exit_code 
+  local deployed
+  local started
   local shares_json
 
-  smb_status=$(systemctl is-active smb.service)
-  nmb_status=$(systemctl is-active nmb.service)
+  smb_status=$(systemctl is-active smb.service 2>/dev/null || echo "inactive")
+  nmb_status=$(systemctl is-active nmb.service 2>/dev/null || echo "inactive")
 
-  if [ "$smb_status" == "active" ] && [ "$nmb_status" == "active" ]; then
-    state="deployed"; exit_code=128
-  elif [ "$smb_status" == "active" ] || [ "$nmb_status" == "active" ]; then
-    state="deployed"; exit_code=127
+  if [ "$smb_status" = "active" ] && [ "$nmb_status" = "active" ]; then
+    state="deployed"
+    deployed=true
+    started=true
+  elif [ "$smb_status" = "active" ] || [ "$nmb_status" = "active" ]; then
+    state="deployed"
+    deployed=true
+    started=true
   else
-    state="undeployed"; exit_code=0
+    state="undeployed"
+    deployed=false
+    started=false
   fi
 
   shares_json=$(augment_shares_with_owner "$(get_samba_shares)")
 
-  echo "{
-    \"status\": \"$state\",
-    \"state\": \"$state\",
-    \"services\": {
-      \"smb\": \"$smb_status\",
-      \"nmb\": \"$nmb_status\"
-    },
-    \"shares\": $shares_json,
-    \"message\": {
-      \"ru\": \"Состояние Samba: $state\",
-      \"en\": \"Samba state: $state\"
-    }
-  }"
+  cat <<EOF
+{
+  "status": "ok",
+  "state": "$state",
+  "deployed": $deployed,
+  "started": $started,
+  "services": {
+    "smb": "$smb_status",
+    "nmb": "$nmb_status"
+  },
+  "shares": $shares_json,
+  "message": {
+    "ru": "Состояние Samba: $state",
+    "en": "Samba state: $state"
+  }
+}
+EOF
 
-  exit $exit_code
+  return 0
 }
 
 
@@ -792,7 +862,27 @@ backup_all() {
   fi
   rm -f "$list"
 
-  echo '{"Backup completed successfully"}'
+  if $made_data; then
+    echo "{
+      \"status\": \"success\",
+      \"config\": \"$config_file\",
+      \"data\": \"$data_file\",
+      \"message\": {
+        \"ru\": \"Бэкап успешно выполнен\",
+        \"en\": \"Backup completed successfully\"
+      }
+    }"
+  else
+    echo "{
+      \"status\": \"success\",
+      \"config\": \"$config_file\",
+      \"data\": null,
+      \"message\": {
+        \"ru\": \"Бэкап конфигурации выполнен (шар с данными не найдено, архив данных не создавался)\",
+        \"en\": \"Config backup completed (no share data to archive)\"
+      }
+    }"
+  fi
 }
 
 
@@ -853,29 +943,62 @@ restore_all() {
     fi
   fi
 
-  echo '{"Backup successfully restored"}'
+  if $restored_data; then
+    echo "{
+      \"status\": \"restored\",
+      \"config\": \"$config_file\",
+      \"data\": \"$data_file\",
+      \"message\": {
+        \"ru\": \"Бэкап успешно восстановлен (конфиг и данные)\",
+        \"en\": \"Backup successfully restored (config and data)\"
+      }
+    }"
+  else
+    echo "{
+      \"status\": \"restored\",
+      \"config\": \"$config_file\",
+      \"data\": null,
+      \"message\": {
+        \"ru\": \"Восстановлен только конфиг (архив данных не найден — это нормально)\",
+        \"en\": \"Restored config only (data archive not found, which is fine)\"
+      }
+    }"
+  fi
 }
 
-
+enum_value() {
+  local expr="$1"
+  jq -r "$expr
+    | if . == null then
+        empty
+      elif type == \"object\" then
+        (keys_unsorted[0] // empty)
+      elif type == \"string\" then
+        .
+      else
+        empty
+      end"
+}
 
 # ------------ MAIN SCRIPT ------------
 
-log "---Run script---"
 [ "$EUID" -ne 0 ] && error "Root required"
 
 # reading JSON from stdin (or "{}" by timeout)
 read -t 10 -r input || { log "Timeout when reading input data"; input="{}"; }
-log "Input data is received: $input"
 
-operation=$(echo "$input" | jq -r '.operation // empty')
-[ -z "$operation" ] && operation="$1"
+operation=$(echo "$input" | enum_value '.operation')
+
+if [ -z "$operation" ] && [ $# -gt 0 ]; then
+  operation="$1"
+fi
 
 
-# CREATE
+# CREATE  
 c_share_name=$(echo "$input" | jq -r '.create.share_name // empty')
 c_share_path=$(echo "$input" | jq -r '.create.share_path // empty')
 c_access_user=$(echo "$input" | jq -r '.create.access_user // empty')
-c_access_type=$(echo "$input" | jq -r '.create.access_type // empty')
+c_access_type=$(echo "$input" | enum_value '.create.access_type')
 c_allowed_users=$(echo "$input" | jq -r '.create.allowed_users // empty')
 c_anonymous_enabled=$(echo "$input" | jq -r '.create.anonymous_enabled // empty')
 
@@ -883,7 +1006,7 @@ c_anonymous_enabled=$(echo "$input" | jq -r '.create.anonymous_enabled // empty'
 u_share_name=$(echo "$input" | jq -r '.update.share_name // empty')
 u_share_path=$(echo "$input" | jq -r '.update.share_path // empty')
 u_access_user=$(echo "$input" | jq -r '.update.access_user // empty')
-u_access_type=$(echo "$input" | jq -r '.update.access_type // empty')
+u_access_type=$(echo "$input" | enum_value '.update.access_type')
 u_allowed_users=$(echo "$input" | jq -r '.update.allowed_users // empty')
 u_delete_prev_allowed=$(echo "$input" | jq -r '.update.delete_prev_allowed // empty')
 case "${u_delete_prev_allowed,,}" in
@@ -944,5 +1067,4 @@ case "$operation" in
     ;;
 esac
 
-log "The script has been successfully completed"
 exit 0
