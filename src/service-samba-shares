@@ -95,11 +95,14 @@ get_samba_shares() {
         access_type = "ro"
         if (tolower(writable) == "yes" || tolower(readonly) == "no") access_type = "rw"
 
-        printf("  {\"share_name\":\"%s\",\"share_path\":\"%s\",\"access_type\":\"%s\",\"access_user\":\"\",\"enabled\":true,\"allowed_users\":\"%s\"}", share, path, access_type, allowed_users)
+        en = "true"
+        if (tolower(browsable) == "no") en = "false"
+
+        printf("  {\"share_name\":\"%s\",\"share_path\":\"%s\",\"access_type\":\"%s\",\"access_user\":\"\",\"enabled\":%s,\"allowed_users\":\"%s\"}", share, path, access_type, en, allowed_users)
       }
 
       share = substr($0, 2, length($0) - 2)
-      path = ""; writable = ""; readonly = ""; allowed_users = ""
+      path = ""; writable = ""; readonly = ""; allowed_users = ""; browsable = ""
       next
     }
 
@@ -127,6 +130,18 @@ get_samba_shares() {
       next
     }
 
+    /^[[:space:]]*browseable[[:space:]]*=/ {
+      sub(/^[[:space:]]*browseable[[:space:]]*=[[:space:]]*/, "")
+      browsable = $0
+      next
+    }
+
+    /^[[:space:]]*browsable[[:space:]]*=/ {
+      sub(/^[[:space:]]*browsable[[:space:]]*=[[:space:]]*/, "")
+      browsable = $0
+      next
+    }
+
     /^\s*$/ {
       if (share != "" && path != "") {
         if (!first) printf(",\n"); else first = 0
@@ -134,10 +149,13 @@ get_samba_shares() {
         access_type = "ro"
         if (tolower(writable) == "yes" || tolower(readonly) == "no") access_type = "rw"
 
-        printf("  {\"share_name\":\"%s\",\"share_path\":\"%s\",\"access_type\":\"%s\",\"access_user\":\"\",\"enabled\":true,\"allowed_users\":\"%s\"}", share, path, access_type, allowed_users)
+        en = "true"
+        if (tolower(browsable) == "no") en = "false"
+
+        printf("  {\"share_name\":\"%s\",\"share_path\":\"%s\",\"access_type\":\"%s\",\"access_user\":\"\",\"enabled\":%s,\"allowed_users\":\"%s\"}", share, path, access_type, en, allowed_users)
       }
 
-      share = ""; path = ""; writable = ""; readonly = ""; allowed_users = ""
+      share = ""; path = ""; writable = ""; readonly = ""; allowed_users = ""; browsable = ""
     }
 
     END {
@@ -147,7 +165,10 @@ get_samba_shares() {
         access_type = "ro"
         if (tolower(writable) == "yes" || tolower(readonly) == "no") access_type = "rw"
 
-        printf("  {\"share_name\":\"%s\",\"share_path\":\"%s\",\"access_type\":\"%s\",\"access_user\":\"\",\"enabled\":true,\"allowed_users\":\"%s\"}", share, path, access_type, allowed_users)
+        en = "true"
+        if (tolower(browsable) == "no") en = "false"
+
+        printf("  {\"share_name\":\"%s\",\"share_path\":\"%s\",\"access_type\":\"%s\",\"access_user\":\"\",\"enabled\":%s,\"allowed_users\":\"%s\"}", share, path, access_type, en, allowed_users)
       }
 
       print "\n]"
@@ -285,6 +306,7 @@ create_share() {
   local access_type="$4"
   local allowed_users="$5"
   local anonymous_enabled="${6:-false}"
+  local browsable="${7:-true}"
 
   log "Create shared folder: $share_name on path '$share_path'"
 
@@ -346,6 +368,13 @@ create_share() {
     smb_writable=$( [ "$access_type" = "rw" ] && echo yes || echo no )
   fi
 
+  local smb_browsable
+  if [ "$browsable" = "false" ]; then
+    smb_browsable="no"
+  else
+    smb_browsable="yes"
+  fi
+
   # Add an entry to smb.conf
   local TEMP_FILE
   TEMP_FILE=$(mktemp)
@@ -357,7 +386,7 @@ create_share() {
 
 [$share_name]
    path = $share_path
-   browsable = yes
+   browsable = $smb_browsable
    writable = $smb_writable
    guest ok = $( [ "$anonymous_enabled" = "true" ] && echo yes || echo no )
    valid users = $valid_users
@@ -457,12 +486,31 @@ update_share() {
   local allowed_users="$5"
   local u_delete_prev_allowed="$6"
   local anonymous_enabled="${7:-false}"
+  local browsable="${8:-""}"
 
   [ -z "$share_name" ] && error "share_name is required for update"
 
   # Current values from the configuration/FS
   local cur
   cur=$(get_share_current "$share_name")
+
+  local cur_enabled
+  cur_enabled=$(echo "$cur" | jq -r '.enabled // true')
+
+  local smb_browsable
+  if [ -z "$browsable" ]; then
+    if [ "$cur_enabled" = "true" ]; then
+      smb_browsable="yes"
+    else
+      smb_browsable="no"
+    fi
+  else
+    if [ "$browsable" = "false" ]; then
+      smb_browsable="no"
+    else
+      smb_browsable="yes"
+    fi
+  fi
 
   # We'll substitute everything that didn't arrive
   [ -z "$share_path" ]   && share_path=$(echo "$cur" | jq -r '.share_path')
@@ -573,7 +621,7 @@ update_share() {
   {
     echo "[$share_name]"
     echo "   path = $share_path"
-    echo "   browsable = yes"
+    echo "   browsable = $smb_browsable"
     echo "   writable = $smb_writable"
     echo "   guest ok = $( [ "$anonymous_enabled" = "true" ] && echo yes || echo no )"
     [ -n "$final_allowed" ] && echo "   valid users = $final_allowed"
@@ -941,6 +989,7 @@ c_access_user=$(echo "$input" | jq -r '.create.access_user // empty')
 c_access_type=$(echo "$input" | enum_value '.create.access_type')
 c_allowed_users=$(echo "$input" | jq -r '.create.allowed_users // empty')
 c_anonymous_enabled=$(echo "$input" | jq -r '.create.anonymous_enabled // empty')
+c_browsable=$(echo "$input" | jq -r '.create.browsable // empty') 
 
 # UPDATE
 u_share_name=$(echo "$input" | jq -r '.update.share_name // empty')
@@ -954,6 +1003,7 @@ case "${u_delete_prev_allowed,,}" in
   *)             u_delete_prev_allowed=false ;;
 esac
 u_anonymous_enabled=$(echo "$input" | jq -r '.update.anonymous_enabled // empty')
+u_browsable=$(echo "$input" | jq -r '.update.browsable // empty')
 
 # DELETE
 d_share_name=$(echo "$input" | jq -r '.delete.share_name // empty')
@@ -975,7 +1025,7 @@ case "$operation" in
     [ -z "$c_share_path"  ] && error "create.share_path is required"
     [ -z "$c_access_user" ] && error "create.access_user is required"
     [ -z "$c_access_type" ] && error "create.access_type is required"
-    create_share "$c_share_name" "$c_share_path" "$c_access_user" "$c_access_type" "$c_allowed_users" "$c_anonymous_enabled"
+    create_share "$c_share_name" "$c_share_path" "$c_access_user" "$c_access_type" "$c_allowed_users" "$c_anonymous_enabled" "$c_browsable"
     ;;
 
   update)

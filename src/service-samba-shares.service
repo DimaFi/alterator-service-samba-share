@@ -74,8 +74,8 @@ display_name.ru = "Удалить"
 
 # -------- CREATE section ----------
 [parameters.create]
-display_name.en = "Create new share"
-display_name.ru = "Создать новую шару"
+display_name.en = "Create new share path"
+display_name.ru = "Создать новую общую папку"
 comment.en = "Required: name, path, owner, access type"
 comment.ru = "Обязательно: имя, путь, владелец, тип доступа"
 type = "object"
@@ -131,10 +131,18 @@ comment.ru = "Разрешить доступ без пароля (guest ok)."
 type = "boolean"
 default = false
 
+[parameters.create.properties.browsable]
+display_name.en = "Show path in network"
+display_name.ru = "Показывать папку в сети"
+comment.en = "If enabled, the share will be visible in the Network list."
+comment.ru = "Если включено — папка будет видна в разделе «Сеть»."
+type = "boolean"
+default = true
+
 # -------- UPDATE section ----------
 [parameters.update]
 display_name.en = "Update existing share"
-display_name.ru = "Изменить существующую шару"
+display_name.ru = "Изменить существующую папку"
 comment.en = "Required: name. Fill only fields you want to change."
 comment.ru = "Обязательно: имя. Заполняйте только то, что нужно изменить."
 type = "object"
@@ -193,14 +201,20 @@ default = false
 display_name.en = "Anonymous access (guest)"
 display_name.ru = "Анонимный доступ (guest)"
 comment.en = "Turn on/off anonymous (guest) access for this share."
-comment.ru = "Включить/выключить анонимный (guest) доступ для этой шары."
+comment.ru = "Включить/выключить анонимный (guest) доступ для этой папки."
 type = "boolean"
 
+[parameters.update.properties.browsable]
+display_name.en = "Show path in network"
+display_name.ru = "Показывать папку в сети"
+comment.en = "Turn share visibility in Network on/off."
+comment.ru = "Включить или выключить видимость папки в разделе «Сеть»."
+type = "boolean"
 
 # -------- DELETE section ----------
 [parameters.delete]
 display_name.en = "Delete share"
-display_name.ru = "Удалить шару"
+display_name.ru = "Удалить общую папку"
 comment.en = "Required: name"
 comment.ru = "Обязательно: имя"
 type = "object"
@@ -237,8 +251,6 @@ display_name.en = "NetBIOS service"
 display_name.ru = "Сервис NetBIOS"
 type = "systemd_unit"
 unit_name.value = "nmb.service"
-
-
 
 # ------------------Backup Restore---------------
 [parameters.backup_name]
