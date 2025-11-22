@@ -5,5 +5,5 @@ English documentation — [README.en.md](README.en.md)
 
 ---
 
-Этот проект предоставляет CLI-скрипт и Alterator-модуль для управления Samba-шарами в ALT Linux.  
+Этот проект предоставляет CLI-скрипт и Alterator-модуль для управления Samba-shares в ALT Linux.  
 Выберите язык документации выше, чтобы продолжить.

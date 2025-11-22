@@ -1,364 +1,389 @@
 # Script for Managing Samba Shared Folders
 
-*(This fiel is a engish documentation. RUssian version here: [README.ru.md](README.ru.md))*
+*(This file is the English version of the documentation. The Russian version is available here: [README.ru.md](README.ru.md))*
 
-This script provides a convenient and reliable way to manage Samba shared folders (shares) on ALT Linux.  
-It allows creating, updating, deleting, starting, stopping and inspecting Samba shares, as well as controlling Samba services.
+This script is designed for convenient and reliable management of Samba shared folders (shares).
+It allows you to create, delete, modify, start, stop and inspect Samba shares, as well as manage the corresponding Samba services.
 
 ---
 
-## Key Features
+## Main Features
 
-- **Create and delete Samba shares** with configuration of:
-  - share name (`share_name`)
-  - directory path (`share_path`)
-  - owner (`access_user`)
-  - access type (`ro` — read-only, `rw` — read/write)
-  - additional allowed users (`allowed_users`)
-- **Control Samba services** (`smb.service`, `nmb.service`)
-- **Deploy and undeploy Samba** (enable or disable services)
-- **Full ACL support** — automatic application of filesystem permissions
-- **Backup and restore of configuration and data**
-- **Configuration validation** (`testparm -s`)
-- **Return Samba state and existing shares in JSON format**
-- **Detailed logging** of all operations for debugging and auditing
+* **Creating and deleting Samba shares** with configuration of:
+
+  * share name (`share_name`);
+  * directory path (`share_path`);
+  * owner (`access_user`);
+  * access type (`ro` — read-only, `rw` — read/write);
+  * additional users list (`allowed_users`);
+* **Managing Samba services** (`smb.service`, `nmb.service`);
+* **Deploying and undeploying Samba** (enabling and disabling services);
+* **ACL support** — automatic application of filesystem permissions;
+* **Configuration backup and restore**;
+* **Configuration validation** before applying changes (`testparm -s`);
+* **Output of Samba state and all shares in JSON format**;
+* **Detailed logging** of all actions for diagnostics and audit.
 
 ---
 
 ## File Locations
 
-| File / Directory                           | Description                                      | Path                                                                |
-|--------------------------------------------|--------------------------------------------------|---------------------------------------------------------------------|
-| Main script                                | CLI tool for managing Samba shares               | `/usr/bin/service-samba-shares`                                     |
-| Backend file                               | Backend logic for Alterator                     | `/usr/share/alterator/backends/service-samba-shares.backend`        |
-| Alterator service description               | `.service` file for integration with Alterator  | `/usr/share/alterator/service/service-samba-shares.service`         |
-| Configuration backup directory              | Stores configuration backups                    | `/var/lib/alterator/service/service-samba-shares/config-backup`     |
-| Data backup directory                       | Stores share data backups                        | `/var/lib/alterator/service/service-samba-shares/backup`            |
+| File                           | Description                              | Path                                                            |
+| ------------------------------ | ---------------------------------------- | --------------------------------------------------------------- |
+| Main script                    | CLI script for managing Samba shares     | `/usr/bin/service-samba-shares`                                 |
+| Backend file                   | Backend logic for Alterator              | `/usr/share/alterator/backends/service-samba-shares.backend`    |
+| Alterator service description  | `.service` file for Alterator interface  | `/usr/share/alterator/service/service-samba-shares.service`     |
+| Configuration backup directory | Storage for backups (used by the module) | `/var/lib/alterator/service/service-samba-shares/config-backup` |
+| Data backup/restore directory  | Additional data used for backup/restore  | `/var/lib/alterator/service/service-samba-shares/backup`        |
 
 ---
 
-## How the Script Works — Detailed Explanation
+## How the Script Works
 
-### 1. Execution, Permissions and Logging
+### 1. Reading Input Data
 
-On each run, the script:
+The script expects **JSON** input:
 
-- Must be executed as **root** (checked via `EUID`)
-- Writes all significant actions and errors to:
+* First, it reads JSON from **stdin** with a **10-second timeout**.
+* If no data is provided within this time, an empty object is used:
+  `"{}"`.
+* The `operation` field can be:
 
-/var/log/samba-shares.log
+  * either inside JSON (`{"operation": "create", ...}`),
+  * or passed as the **first command-line argument**.
 
-Logged information includes:
-- timestamp  
-- PID  
-- message text  
-
----
-
-### 2. Reading Input
-
-The script expects input in JSON format:
-
-- It first attempts to read JSON from stdin with a 10-second timeout
-- If nothing is received, an empty object "{}" is used
-- The operation field can be:
-- inside JSON ({"operation": "create", ...})
-- or passed as the first CLI argument
-
-If operation is missing, the script defaults to status.
+If `operation` is missing, **`status`** is executed by default.
 
 ---
 
-### 3. Parsing Parameters
+### 2. Parameter Parsing
 
-Arguments are grouped inside JSON by operation type:
+For convenience, parameters are grouped by operations inside JSON:
 
+```json
 {
-"operation": "create",
-"create": {
-  "share_name": "data",
-  "share_path": "/srv/data",
-  "access_user": "alice",
-  "access_type": "rw",
-  "allowed_users": "bob,carol",
-  "anonymous_enabled": true
+  "operation": "create",
+  "create": {
+    "share_name": "data",
+    "share_path": "/srv/data",
+    "access_user": "alice",
+    "access_type": "rw",
+    "allowed_users": "bob,carol",
+    "anonymous_enabled": true
+  }
 }
-}
+```
 
-### Parameters for `create`:
+### Used Fields
 
-* `share_name` — required
-* `share_path` — required
-* `access_user` — required (unless anonymous access is enabled)
-* `access_type` — `ro` or `rw`
-* `allowed_users` — optional comma-separated list
-* `anonymous_enabled` — enables guest access
+For create (`.create.*`):
 
-### Parameters for `update`:
+* `share_name` — share name (required);
+* `share_path` — directory path (required);
+* `access_user` — owner (required if anonymous access is disabled);
+* `access_type` — `ro` or `rw` (required);
+* `allowed_users` — additional users (optional);
+* `anonymous_enabled` — enable guest access.
 
-* `share_name` — required
-* `share_path`, `access_user`, `access_type`, `allowed_users` — optional
-  (current values preserved if omitted)
-* `delete_prev_allowed` — `true` to replace allowed users instead of merging
-* `anonymous_enabled` — enable or disable anonymous access
+For update (`.update.*`):
 
-### Parameters for `delete`:
+* `share_name` — share name (required);
+* other fields (`share_path`, `access_user`, `access_type`, `allowed_users`)
+  are optional — if omitted, current values are used;
+* `delete_prev_allowed` — if `true`, the old user list
+  is cleared and replaced with the new one;
+* `anonymous_enabled` — enables/disables guest access.
 
-* `share_name` — required
+For delete (`.delete.*`):
 
-### Parameters for `backup` / `restore`:
+* `share_name` — share name (required).
 
-* `backup_name` — optional name of backup set
+For backup/restore (top-level):
 
-If required parameters are missing, the script returns a JSON error message and logs the issue.
-
----
-
-## 4. Working With Samba Configuration and ACL
-
-The script operates on the main Samba configuration file:
-
-/etc/samba/smb.conf
-
-It uses `testparm -s` + `awk` to extract:
-
-* share name
-* directory path
-* access type
-* allowed users (`valid users`)
-
-### `create` workflow:
-
-* Ensures the share does not already exist
-* Creates the directory, sets owner (`chown`) and base permissions (`chmod 2750` or `2770`)
-* Builds the `valid users` list from:
-
-  * owner
-  * allowed_users
-  * `anonymous_enabled` (adds or removes `nobody`)
-* Applies ACL via `setfacl`:
-
-  * owner receives full access through normal permissions
-  * each allowed user receives either:
-
-    * `rwx` (for `rw`)
-    * `rx`  (for `ro`)
-* Adds the share section to `smb.conf`
-* Validates configuration with `testparm`
-* Restarts `smb.service`
-
-### `update` workflow:
-
-* Reads current settings from `smb.conf`
-* Merges or replaces allowed_users (depending on `delete_prev_allowed`)
-* Updates directory permissions and ACL
-* Removes old section and writes updated one
-* Validates configuration and restarts Samba
-
-### `delete` workflow:
-
-* Ensures the share exists
-* Removes only its configuration from `smb.conf`
-  (the directory is not deleted)
-* Validates configuration and restarts Samba
-
-Errors (invalid config, failed restart, etc.) produce JSON output with explanation.
+* `backup_name` — backup set name (optional).
 
 ---
 
-## 5. Service Management and Backups
+### 3. Working with Samba Configuration and ACL
 
-The script can manage Samba services and configuration.
+The script works with the main Samba configuration file:
 
-### `deploy`:
+```
+File: /etc/samba/smb.conf
+```
 
-* Verifies Samba installation
-* Saves original `smb.conf` to:
+To read the current shares, it uses `testparm -s` and parses the output with `awk`.
 
-  
-  /var/lib/alterator/service/service-samba-share/config-backup/smb-original.conf
-  
-* Enables and starts `smb` and `nmb`
-* Returns JSON with service status
+For each share it collects:
 
-### `undeploy`:
+* `share_name`,
+* `share_path`,
+* `access_type` (based on `writable` / `read only`),
+* `valid users` → `allowed_users`.
 
-* Automatically performs full backup using `backup_all`
-* Stops and disables `smb` and `nmb`
-* Restores the original `smb.conf`
-* Returns JSON with auto-backup details
+After that:
 
-### `backup`:
+#### create:
 
-* Saves:
+* checks that a share with such name does not already exist;
 
-  * `smb.conf`
-  * directories of existing shares (if present)
-* Stores backups in:
+* creates the directory, sets owner (`chown`) and base permissions (`chmod 2750/2770`);
 
-config-backup/
-  data-backup/
-  
-* Returns JSON with backup paths
+* forms the user list for `valid users` taking into account:
 
-### `restore`:
+  ```text
+  owner,
+  allowed_users,
+  ```
 
-* Restores `smb.conf` from specified or latest backup
-* Validates via `testparm`
-* Restarts Samba
-* Restores data archive if available
-* Returns JSON with restore details
+* `anonymous_enabled` (adds/removes `nobody`);
 
-### `status`:
+* applies ACL to the directory (using `setfacl`):
 
-* Checks the state of `smb.service` and `nmb.service`
-* Collects all shares via `get_samba_shares` and filesystem attributes
-* Returns JSON with services and shares
-* Exit codes:
+  * owner gets full access through standard permissions (`chmod`);
+  * other users get `rx` or `rwx` depending on `access_type`;
 
-  * **128** — both services active
-  * **127** — only one service active
-  * **0** — both services inactive
+* appends a new share section to `smb.conf`;
+
+* validates the configuration with `testparm -s`;
+
+* restarts `smb.service`.
+
+#### update:
+
+* reads current share parameters from `smb.conf` and filesystem;
+* merges or replaces the `allowed_users` list depending on `delete_prev_allowed`;
+* updates directory permissions and ACL (similar to `create`);
+* removes the old share section and creates a new one with actual parameters;
+* validates `smb.conf` and restarts `smb.service`.
+
+#### delete:
+
+* checks that the share section exists;
+* removes only the configuration from `smb.conf`
+  (the directory on disk is **not** deleted at this stage);
+* validates the result using `testparm -s`;
+* restarts `smb.service`.
+
+In all cases, on errors (invalid config, failed service restart, etc.)
+the script returns JSON with an error and a detailed message.
 
 ---
 
-## Description of `.service` File (Alterator Integration)
+### 4. Service Management and Backups
 
-The `.service` file describes the **samba_shares** service used by the Alterator configuration system.
+The script can manage Samba services and configuration:
+
+#### deploy:
+
+* checks that Samba is installed;
+* saves the original `/etc/samba/smb.conf` once
+  to `/var/lib/alterator/service/service-samba-shares/config-backup/smb-original.conf`;
+* enables and starts `smb` and `nmb` (`systemctl enable --now smb nmb`);
+* returns JSON with services state.
+
+#### undeploy:
+
+* automatically performs a full backup of the current configuration and data (via `backup_all`);
+* stops and disables `smb` and `nmb`;
+* if the original `smb-original.conf` exists, restores it;
+* returns JSON with information about auto-backup and service state.
+
+#### backup:
+
+* creates a backup of:
+
+  * `smb.conf`,
+  * directories of existing shares (if they exist on disk);
+
+* stores them in:
+
+  ```text
+  /var/lib/alterator/service/service-samba-shares/config-backup/
+  /var/lib/alterator/service/service-samba-shares/data-backup/
+  ```
+
+* returns JSON with paths to the created files.
+
+#### restore:
+
+* restores `smb.conf` from the specified or most recent backup;
+* validates it using `testparm -s`;
+* restarts `smb.service`;
+* if a data archive exists — unpacks it into the filesystem;
+* returns JSON with restore details.
+
+#### status:
+
+* queries `systemctl is-active smb.service` and `nmb.service`;
+* collects the list of all shares via `get_samba_shares` + `augment_shares_with_owner`;
+* returns JSON with the list of shares, their parameters and services state;
+---
+
+## `.service` File Description (Service Definition in Management System)
+
+The `.service` file describes the **samba_shares** service, which provides a unified interface for managing Samba shares via the configuration system.
 
 ### Main Fields
 
-* `type = "Service"` — defines a service-type module
-* `name = "samba_shares"` — unique system name
-* `category = "X-Alterator-Servers"` — displayed under “Servers” category
-* `persistent = true` — settings persist after reboot
-* `display_name`, `comment` — localized UI strings
-* `icon = "network-server"` — icon used by Alterator
+* `type = "Service"` — defines that this is a service object.
+* `name = "samba_shares"` — unique system name of the service.
+* `category = "X-Alterator-Servers"` — category for grouping in the management UI.
+* `persistent = true` — the service keeps its state and parameters between reboots.
+* `display_name` and `comment` — localized names and descriptions (EN/RU).
+* `icon = "network-server"` — icon used in the UI.
 
 ### Parameters
 
-* `share_name` — unique name of the Samba share
-* `share_path` — filesystem path
-* `access_user` — owner
-* `access_type` — `ro` or `rw`
-* `enabled` — whether the share is active
+Service parameters are used to manage configuration of individual Samba shares.
 
-Used in: configure, backup, restore, status.
+* `share_name` — unique share name (required for creation).
+* `share_path` — path to the shared directory.
+* `access_user` — user granted access.
+* `access_type` — access type: `ro` (read-only) or `rw` (read/write).
+* `enabled` — flag indicating whether the share is visible/enabled in “Network”.
+
+These parameters can be used in different contexts: configuration (`configure`), backup (`backup`), restore (`restore`), and status (`status`).
 
 ### Resources
 
-* `smb_conf` — `/etc/samba/smb.conf`
-* `smb_service` — `smb.service`
-* `nmb_service` — `nmb.service`
+* `smb_conf` — path to Samba configuration file `/etc/samba/smb.conf`.
+* `smb_service` and `nmb_service` — references to system services (managed via systemd: `smb.service`, `nmb.service`).
 
-### The `shares` Array
+### `shares` Array
 
-Contains all current Samba shares with:
+Contains a list of all current Samba shares with their parameters:
 
-* share name
-* path
-* owner
-* access type
-* enabled flag
+* `share_name`
+* `share_path`
+* `access_user`
+* `access_type`
+* `enabled`
 
-Displayed by Alterator in the `status` mode.
+This array is shown in `status` mode, allowing convenient monitoring of all created shares in the UI.
 
 ---
 
-# ACL
+## ACL
 
-The script uses `setfacl` and `getfacl` to manage access permissions.
-The main function responsible for this is `apply_fs_acl_for_valid_users`.
+The script uses `setfacl` and `getfacl` to manage permissions.
+The function responsible for this is `apply_fs_acl_for_valid_users`.
 
-### Workflow:
+The workflow consists of several steps:
 
-#### 1. Remove existing ACL
+### 1. Clearing Old ACL
 
 ```bash
 setfacl -b "$path"
 ```
 
-#### 2. Set permission masks
+All old ACLs are removed to avoid accumulating duplicates and garbage.
 
+### 2. Setting Permission Mask
+
+```bash
 setfacl -m m::rwx "$path"
 setfacl -d -m m::rwx "$path"
-
-This ensures ACL rules are not restricted by the mask.
-
-#### 3. Assign per-user permissions
-
-For each user in allowed_users (excluding the owner):
-
-* rw → rwx
-* ro → rx
-
-With inheritance:
-
-setfacl -m u:"$user":"$perms" "$path"
-setfacl -d -m u:"$user":"$perms" "$path"
-
----
-
-### ACL Output Example
-
-```json
-# file: /srv/projects
-# owner: ivan
-# group: ivan
-user::rwx
-user:sergey:rwx
-user:anna:rx
-group::---
-mask::rwx
-other::---
-default:user::rwx
-default:user:sergey:rwx
-default:user:anna:rx
-default:group::---
-default:mask::rwx
-default:other::---
 ```
 
-Explanation:
+The mask (`mask`) defines the maximum allowed ACL permissions.
+Here it is set to `rwx` so ACLs are not restricted by the mask.
 
-* user::rwx — full access for owner (ivan)
-* user:sergey:rwx — Sergey can create/edit files
-* user:anna:rx — Anna can only read
-* default: — inherited permissions for new files
+### 3. Assigning Permissions to Each User
 
----
+For each user in `allowed_users` (except the owner):
 
-### ACL & Samba Interaction
+* if access type is `rw` — they receive `rwx`;
+* if access type is `ro` — they receive `rx`.
 
-Samba uses the valid users parameter from smb.conf.
-ACL ensures that filesystem permissions match Samba settings.
+```bash
+setfacl -m u:"$user":"$perms" "$path"
+setfacl -d -m u:"$user":"$perms" "$path"
+```
 
-This prevents issues such as:
-
-* Samba allowing access to a user who lacks filesystem permissions
-* User having filesystem access but missing from valid users
-
-Synchronization ensures consistency across both layers.
+The `-d` flag sets **default ACL**, so new files and directories
+created inside automatically inherit these permissions.
 
 ---
 
-### ACL Mapping Examples
+### 3. Permission Structure After Applying
 
-| Access Type           | valid users      | Filesystem ACL                  |
-| --------------------- | ------------------ | ------------------------------- |
-| rw (read/write)       | ivan, sergey, anna | ivan:rwx, sergey:rwx, anna:rwx  |
-| ro (read-only)        | ivan, sergey, anna | ivan:rwx, sergey:rx, anna:rx    |
-| anonymous_access=true | adds nobody      | nobody:rx or nobody:rwx (if rw) |
+After running `create` or `update`,
+you can inspect the resulting ACL using:
+
+```bash
+getfacl /home/test/test-create-upd
+```
+
+Example output:
+
+```json
+# file: home/test/test-create-upd
+# owner: admin
+# group: admin
+# flags: -s-
+user::rwx
+user:user1:rwx
+user:user2:rwx
+user:nobody:rwx
+group::rwx
+mask::rwx
+other::r-x
+default:user::rwx
+default:user:user1:rwx
+default:user:user2:rwx
+default:user:nobody:rwx
+default:group::rwx
+default:mask::rwx
+default:other::r-x
+```
+
+* `user::rwx` — directory owner `admin`, full access.
+* `user:user1:rwx` — `user1` can read, modify and create files.
+* `user:user2:rwx` — `user2` can read, modify and create files.
+* `user:nobody:rwx` — anonymous access is enabled; `nobody` has full access.
+* `default:` — “inherited permissions” that will be automatically applied to new files and subdirectories.
 
 ---
 
-### ACL Behavior Highlights
+### 4. Interaction Between ACL and Samba
 
-* ACL applies only to the share root directory
-  New files inherit permissions automatically.
-* On update, old ACL entries are fully cleared to avoid conflicts.
-* Owner (access_user) uses standard UNIX permissions, not ACL entries.
-* If anonymous access is enabled, user nobody is added to ACL.
+When Samba reads `/etc/samba/smb.conf`, it gets the user list
+from the `valid users` parameter.
+ACL ensures consistency between this list and the actual filesystem permissions:
+
+* if a user is present in `valid users`, but does not have filesystem access,
+  Samba will not be able to work with the directory (access error);
+* if ACL grants access, but the user is not in `valid users`,
+  Samba will not allow access to the share.
+
+Therefore, the script always synchronizes both levels:
+
+* `valid users` parameter in Samba configuration;
+* ACL on the filesystem.
+
+---
+
+### 5. Example of Mapping
+
+| Access Type           | Samba (`valid users`) | Filesystem ACL                                  |
+| --------------------- | --------------------- | ----------------------------------------------- |
+| rw (read/write)       | admin, user1, user2   | admin:rwx, user1:rwx, user2:rwx                 |
+| ro (read-only)        | admin, user1, user2   | admin:rwx, user1:rx, user2:rx                   |
+| anonymous_access=true | `nobody` is added     | nobody:rx (read) or nobody:rwx (if share is rw) |
+
+---
+
+### 6. Implementation Details
+
+* ACL is applied only to the share directory itself, not individual files inside.
+  New files automatically inherit permissions thanks to `default:` ACL.
+* When permissions are changed via `update`, old ACL are fully cleared
+  to avoid conflicts between old and new users.
+* The owner (`access_user`) does **not** receive ACL explicitly —
+  they are controlled via standard permissions `chmod 2750/2770`.
+* If anonymous access is enabled (`anonymous_enabled=true`),
+  the user `nobody` is added to ACL.
 
 ---
 
@@ -366,11 +391,7 @@ Synchronization ensures consistency across both layers.
 
 Documentation is available in two languages:
 
-* 🇷🇺 Russian — [README.ru.md](README.ru.md)
 * 🇬🇧 English — this file [README.en.md](README.en.md)
+* 🇷🇺 Russian — [README.ru.md](README.ru.md)
 
 ---
-
-## License
-
-GPLv3 — © 2025 Dmitry Filippenko
