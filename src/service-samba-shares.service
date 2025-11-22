@@ -40,7 +40,6 @@ display_name.en = "Access Type"
 display_name.ru = "Тип доступа"
 type = "string"
 
-
 [parameters.shares.properties.enabled]
 display_name.en = "Enabled"
 display_name.ru = "Включена"

@@ -276,8 +276,6 @@ apply_fs_acl_for_valid_users() {
   done <<< "$users"
 }
 
-
-
 # --------------------------------------------
 
 create_share() {
@@ -380,16 +378,7 @@ EOF
   shares_json=$(augment_shares_with_owner "$(get_samba_shares)")
 
 cat <<EOF
-{
-  "status": "created",
-  "deployed": $deployed,
-  "started": $started,
-  "shares": $shares_json,
-  "message": {
-    "ru": "Общая папка успешно создана",
-    "en": "Shared folder successfully created"
-  }
-}
+Shared folder successfully created
 EOF
 }
 
@@ -455,16 +444,9 @@ delete_share() {
   local shares_json
   shares_json=$(augment_shares_with_owner "$(get_samba_shares)")
 
-  echo "{
-    \"status\": \"deleted\",
-    \"deployed\": $(systemctl is-active smb.service >/dev/null && echo true || echo false),
-    \"started\":  $(systemctl is-active smb.service >/dev/null && echo true || echo false),
-    \"shares\": $shares_json,
-    \"message\": {
-      \"ru\": \"Общая папка успешно удалена из конфигурации\",
-      \"en\": \"Shared folder successfully removed from configuration\"
-    }
-  }"
+cat <<EOF
+Shared folder successfully removed from configuration
+EOF
 }
 
 update_share() {
@@ -495,7 +477,6 @@ update_share() {
       # to collect only the owner further.
   fi
 
-
   # Validation of totals
   [ -z "$share_path" ]  && error "share_path unresolved"
   [ -z "$access_type" ] && error "access_type unresolved"
@@ -504,7 +485,6 @@ update_share() {
   if [ "$anonymous_enabled" != "true" ] && [ -z "$access_user" ]; then
     error "access_user is required when anonymous access is disabled"
   fi
-
 
   # Checking what was in the config
   local cur_owner cur_allowed
@@ -569,7 +549,6 @@ update_share() {
   # rights depend on access_type (ro → rx, rw → rwx)
   apply_fs_acl_for_valid_users "$share_path" "$final_allowed" "$access_user" "$access_type"
 
-
   remove_share_section "$share_name"
 
   conf="/etc/samba/smb.conf"
@@ -591,7 +570,6 @@ update_share() {
     smb_writable=$( [ "$access_type" = "rw" ] && echo yes || echo no )
   fi
 
-
   {
     echo "[$share_name]"
     echo "   path = $share_path"
@@ -607,18 +585,10 @@ update_share() {
   local shares_json
   shares_json=$(augment_shares_with_owner "$(get_samba_shares)")
 
-  echo "{
-    \"status\": \"updated\",
-    \"shares\": $shares_json,
-    \"deployed\": $(systemctl is-active smb.service >/dev/null && echo true || echo false),
-    \"started\": $(systemctl is-active smb.service >/dev/null && echo true || echo false),
-    \"message\": {
-      \"ru\": \"Общая папка успешно обновлена\",
-      \"en\": \"Shared folder successfully updated\"
-    }
-  }"
+cat <<EOF
+Shared folder successfully updated
+EOF
 }
-
 
 deploy_samba_share() {
   command -v smbd >/dev/null || error "Samba not installed"
@@ -637,19 +607,7 @@ deploy_samba_share() {
     alterator-announce "samba_shares" "deployed" || true
   fi
 
-  echo "{
-    \"status\": \"deployed\",
-    \"state\": \"deployed\",
-    \"deployed\": true,
-    \"started\": true,
-    \"services\": {
-      \"smb\": \"active\",
-      \"nmb\": \"active\"
-    },
-    \"message\": {
-      \"ru\": \"Samba успешно развернут. Теперь вы можете предоставить общий доступ к папкам через меню «Настройка» в alt-services.\",
-      \"en\": \"Samba successfully deployed. You can now share folders through the 'Settings' menu in alt-services.\"
-    }
+  echo "\"Samba successfully deployed. You can now share folders through the 'Settings' menu in alt-services.\"
   }"
 }
 
@@ -703,21 +661,12 @@ undeploy_samba_share() {
   fi
 
 
-  echo "{
-    \"status\": \"undeployed\",
-    \"deployed\": false,
-    \"started\": false,
-    \"services\": { \"smb\": \"disabled\", \"nmb\": \"disabled\" },
-    \"auto_backup\": {
+  echo "
+    \"Samba disabled, smb.conf restored. Auto-backup created before undeploy.\"
+    \"auto_backup\": 
       \"name\": \"${bname}\",
-      \"status\": \"${bstatus:-unknown}\",
       \"config\": \"${bcfg:-null}\",
-      \"data\": ${bdata:+\"$bdata\"}
-    },
-    \"message\": {
-      \"ru\": \"Samba отключен, smb.conf восстановлен. Создан авто-бэкап перед undeploy.\",
-      \"en\": \"Samba disabled, smb.conf restored. Auto-backup created before undeploy.\"
-    }
+      \"data\": ${bdata:+\"$bdata\"
   }"
 }
 
@@ -731,13 +680,10 @@ start_samba_share() {
 
   local shares_json
   shares_json=$(augment_shares_with_owner "$(get_samba_shares)")
+
   echo "{
-    \"status\": \"started\",
     \"shares\": $shares_json,
-    \"message\": {
-      \"ru\": \"Служба Samba запущена\",
-      \"en\": \"Samba service started\"
-    }
+    \"en\": \"Samba service started\"
   }"
 }
 
@@ -750,13 +696,10 @@ stop_samba_share() {
 
   local shares_json
   shares_json=$(augment_shares_with_owner "$(get_samba_shares)")
+
   echo "{
-    \"status\": \"stopped\",
     \"shares\": $shares_json,
-    \"message\": {
-      \"ru\": \"Службы Samba остановлены\",
-      \"en\": \"Samba services stopped\"
-    }
+    \"en\": \"Samba services stopped\"
   }"
 }
 
@@ -807,7 +750,6 @@ EOF
 
   return 0
 }
-
 
 backup_all() {
   local backup_name="$1"
@@ -878,13 +820,12 @@ backup_all() {
       \"config\": \"$config_file\",
       \"data\": null,
       \"message\": {
-        \"ru\": \"Бэкап конфигурации выполнен (шар с данными не найдено, архив данных не создавался)\",
-        \"en\": \"Config backup completed (no share data to archive)\"
+        \"ru\": \"Бэкап конфигурации выполнен, архив с данными не найдено\",
+        \"en\": \"Config backup completed, but achieve not found\"
       }
     }"
   fi
 }
-
 
 restore_all() {
   local backup_name="$1"
@@ -949,8 +890,8 @@ restore_all() {
       \"config\": \"$config_file\",
       \"data\": \"$data_file\",
       \"message\": {
-        \"ru\": \"Бэкап успешно восстановлен (конфиг и данные)\",
-        \"en\": \"Backup successfully restored (config and data)\"
+        \"ru\": \"Бэкап успешно восстановлен\",
+        \"en\": \"Backup successfully restored\"
       }
     }"
   else
@@ -959,8 +900,8 @@ restore_all() {
       \"config\": \"$config_file\",
       \"data\": null,
       \"message\": {
-        \"ru\": \"Восстановлен только конфиг (архив данных не найден — это нормально)\",
-        \"en\": \"Restored config only (data archive not found, which is fine)\"
+        \"ru\": \"Восстановлен только конфиг, архив данных не найден\",
+        \"en\": \"Restored config only, data archive not found\"
       }
     }"
   fi
@@ -993,7 +934,6 @@ if [ -z "$operation" ] && [ $# -gt 0 ]; then
   operation="$1"
 fi
 
-
 # CREATE  
 c_share_name=$(echo "$input" | jq -r '.create.share_name // empty')
 c_share_path=$(echo "$input" | jq -r '.create.share_path // empty')
@@ -1015,13 +955,10 @@ case "${u_delete_prev_allowed,,}" in
 esac
 u_anonymous_enabled=$(echo "$input" | jq -r '.update.anonymous_enabled // empty')
 
-
 # DELETE
 d_share_name=$(echo "$input" | jq -r '.delete.share_name // empty')
 
 backup_name=$(echo "$input" | jq -r '.backup_name // empty')
-
-
 
 to_bool() {
   case "${1,,}" in
