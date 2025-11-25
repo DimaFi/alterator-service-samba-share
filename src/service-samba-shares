@@ -98,11 +98,14 @@ get_samba_shares() {
         en = "true"
         if (tolower(browsable) == "no") en = "false"
 
-        printf("  {\"share_name\":\"%s\",\"share_path\":\"%s\",\"access_type\":\"%s\",\"access_user\":\"\",\"enabled\":%s,\"allowed_users\":\"%s\"}", share, path, access_type, en, allowed_users)
+        anon = "false"
+        if (tolower(guest_ok) == "yes") anon = "true"
+
+        printf("  {\"share_name\":\"%s\",\"share_path\":\"%s\",\"access_type\":\"%s\",\"access_user\":\"\",\"enabled\":%s,\"allowed_users\":\"%s\",\"anonymous_enabled\":%s}", share, path, access_type, en, allowed_users, anon)
       }
 
       share = substr($0, 2, length($0) - 2)
-      path = ""; writable = ""; readonly = ""; allowed_users = ""; browsable = ""
+      path = ""; writable = ""; readonly = ""; allowed_users = ""; browsable = ""; guest_ok = ""
       next
     }
 
@@ -142,6 +145,12 @@ get_samba_shares() {
       next
     }
 
+    /^[[:space:]]*guest ok[[:space:]]*=/ {
+      sub(/^[[:space:]]*guest ok[[:space:]]*=[[:space:]]*/, "")
+      guest_ok = $0
+      next
+    }
+
     /^\s*$/ {
       if (share != "" && path != "") {
         if (!first) printf(",\n"); else first = 0
@@ -152,10 +161,13 @@ get_samba_shares() {
         en = "true"
         if (tolower(browsable) == "no") en = "false"
 
-        printf("  {\"share_name\":\"%s\",\"share_path\":\"%s\",\"access_type\":\"%s\",\"access_user\":\"\",\"enabled\":%s,\"allowed_users\":\"%s\"}", share, path, access_type, en, allowed_users)
+        anon = "false"
+        if (tolower(guest_ok) == "yes") anon = "true"
+
+        printf("  {\"share_name\":\"%s\",\"share_path\":\"%s\",\"access_type\":\"%s\",\"access_user\":\"\",\"enabled\":%s,\"allowed_users\":\"%s\",\"anonymous_enabled\":%s}", share, path, access_type, en, allowed_users, anon)
       }
 
-      share = ""; path = ""; writable = ""; readonly = ""; allowed_users = ""; browsable = ""
+      share = ""; path = ""; writable = ""; readonly = ""; allowed_users = ""; browsable = ""; guest_ok = ""
     }
 
     END {
@@ -168,7 +180,10 @@ get_samba_shares() {
         en = "true"
         if (tolower(browsable) == "no") en = "false"
 
-        printf("  {\"share_name\":\"%s\",\"share_path\":\"%s\",\"access_type\":\"%s\",\"access_user\":\"\",\"enabled\":%s,\"allowed_users\":\"%s\"}", share, path, access_type, en, allowed_users)
+        anon = "false"
+        if (tolower(guest_ok) == "yes") anon = "true"
+
+        printf("  {\"share_name\":\"%s\",\"share_path\":\"%s\",\"access_type\":\"%s\",\"access_user\":\"\",\"enabled\":%s,\"allowed_users\":\"%s\",\"anonymous_enabled\":%s}", share, path, access_type, en, allowed_users, anon)
       }
 
       print "\n]"
@@ -362,10 +377,10 @@ create_share() {
   fi
 
   local smb_writable
-  if [ "$anonymous_enabled" = "true" ]; then
+  if [ "$access_type" = "rw" ]; then
     smb_writable="yes"
   else
-    smb_writable=$( [ "$access_type" = "rw" ] && echo yes || echo no )
+    smb_writable="no"
   fi
 
   local smb_browsable
@@ -485,8 +500,8 @@ update_share() {
   local access_type="$4"
   local allowed_users="$5"
   local u_delete_prev_allowed="$6"
-  local anonymous_enabled="${7:-false}"
-  local browsable="${8:-""}"
+  local anonymous_enabled="$7"
+  local browsable="$8"
 
   [ -z "$share_name" ] && error "share_name is required for update"
 
@@ -494,8 +509,9 @@ update_share() {
   local cur
   cur=$(get_share_current "$share_name")
 
-  local cur_enabled
+  local cur_enabled cur_browsable
   cur_enabled=$(echo "$cur" | jq -r '.enabled // true')
+  cur_browsable=$(echo "$cur" | jq -r '.browsable // (.enabled // true)')
 
   local smb_browsable
   if [ -z "$browsable" ]; then
@@ -529,15 +545,25 @@ update_share() {
   [ -z "$share_path" ]  && error "share_path unresolved"
   [ -z "$access_type" ] && error "access_type unresolved"
 
-  # If anonymous is disabled, the owner is required.
-  if [ "$anonymous_enabled" != "true" ] && [ -z "$access_user" ]; then
-    error "access_user is required when anonymous access is disabled"
-  fi
-
   # Checking what was in the config
   local cur_owner cur_allowed
   cur_owner=$(echo "$cur" | jq -r '.access_user // empty')
   cur_allowed=$(echo "$cur" | jq -r '.allowed_users // empty')
+  cur_anon=$(echo "$cur" | jq -r '(.anonymous_enabled // false) | tostring')
+
+  # if "nobody" is present in valid users -> anonymous = true, else false.
+  if [ -z "$anonymous_enabled" ]; then
+    if [ "$cur_anon" = "true" ]; then
+      anonymous_enabled="true"
+    else
+      anonymous_enabled="false"
+    fi
+  fi
+
+  # If anonymous is disabled, the owner is required.
+  if [ "$anonymous_enabled" != "true" ] && [ -z "$access_user" ]; then
+    error "access_user is required when anonymous access is disabled"
+  fi
 
   # Normalize the lists
   local old_allowed_clean new_users_clean
@@ -612,10 +638,10 @@ update_share() {
   fi
 
   local smb_writable
-  if [ "$anonymous_enabled" = "true" ]; then
+  if [ "$access_type" = "rw" ]; then
     smb_writable="yes"
   else
-    smb_writable=$( [ "$access_type" = "rw" ] && echo yes || echo no )
+    smb_writable="no"
   fi
 
   {
@@ -627,7 +653,7 @@ update_share() {
     [ -n "$final_allowed" ] && echo "   valid users = $final_allowed"
   } >> /etc/samba/smb.conf
 
-  testparm -s /etc/samba/smb.conf >/dev/null || error "Configuration error in smb.conf"
+  testparm -s /etc/samba/smb.conf >>"$LOG_FILE" 2>&1 || error "Configuration error in smb.conf"
   systemctl restart smb.service >> "$LOG_FILE" 2>&1 || error "Couldn't restart smb.service"
 
   local shares_json
@@ -648,15 +674,16 @@ deploy_samba_share() {
     cp /etc/samba/smb.conf "$original" || error "Couldn't save the original one smb.conf"
   fi
 
-  systemctl enable --now smb nmb || error "Failed to activate services Samba"
+  systemctl enable --now smb nmb >>"$LOG_FILE" 2>&1 || error "Failed to activate services Samba"
   ! systemctl is-active smb nmb >/dev/null && error "The services have not moved to an active state"
 
   if command -v alterator-announce >/dev/null 2>&1; then
     alterator-announce "samba_shares" "deployed" || true
   fi
 
-  echo "\"Samba successfully deployed. You can now share folders through the 'Settings' menu in alt-services.\"
-  }"
+cat <<EOF
+Samba successfully deployed. You can now share folders through the 'Settings' menu in alt-services.
+EOF
 }
 
 undeploy_samba_share() {
@@ -708,9 +735,10 @@ undeploy_samba_share() {
     log "Original smb.conf not found, restore skipped"
   fi
 
-
+cat <<EOF
+Samba disabled, smb.conf restored. Auto-backup created before undeploy.
+EOF
   echo "
-    \"Samba disabled, smb.conf restored. Auto-backup created before undeploy.\"
     \"auto_backup\": 
       \"name\": \"${bname}\",
       \"config\": \"${bcfg:-null}\",
@@ -1002,8 +1030,32 @@ case "${u_delete_prev_allowed,,}" in
   true|1|yes|on) u_delete_prev_allowed=true ;;
   *)             u_delete_prev_allowed=false ;;
 esac
-u_anonymous_enabled=$(echo "$input" | jq -r '.update.anonymous_enabled // empty')
-u_browsable=$(echo "$input" | jq -r '.update.browsable // empty')
+u_anonymous_enabled=$(
+  echo "$input" | jq -r '
+    if .update.anonymous_enabled == null then
+      ""
+    elif .update.anonymous_enabled == true then
+      "true"
+    elif .update.anonymous_enabled == false then
+      "false"
+    else
+      ""
+    end
+  '
+)
+u_browsable=$(
+  echo "$input" | jq -r '
+    if .update.browsable == null then
+      ""
+    elif .update.browsable == true then
+      "true"
+    elif .update.browsable == false then
+      "false"
+    else
+      ""
+    end
+  '
+)
 
 # DELETE
 d_share_name=$(echo "$input" | jq -r '.delete.share_name // empty')
@@ -1016,8 +1068,9 @@ to_bool() {
     *)             echo false ;;
   esac
 }
+
 c_anonymous_enabled=$(to_bool "$c_anonymous_enabled")
-u_anonymous_enabled=$(to_bool "$u_anonymous_enabled")
+c_browsable=$(to_bool "$c_browsable")
 
 case "$operation" in
   create)
@@ -1030,7 +1083,7 @@ case "$operation" in
 
   update)
     [ -z "$u_share_name" ] && error "update.share_name is required"
-    update_share "$u_share_name" "$u_share_path" "$u_access_user" "$u_access_type" "$u_allowed_users" "$u_delete_prev_allowed" "$u_anonymous_enabled"
+    update_share "$u_share_name" "$u_share_path" "$u_access_user" "$u_access_type" "$u_allowed_users" "$u_delete_prev_allowed" "$u_anonymous_enabled" "$u_browsable"
     ;;
 
   delete)
