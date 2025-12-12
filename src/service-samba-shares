@@ -66,6 +66,7 @@ EOF
 [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]] && show_usage
 
 LOG_FILE="/var/log/samba-shares.log"
+DEPLOY_MARK="/var/lib/alterator/service/service-samba-share/deployed"
 
 log() {
   echo "[$(date '+%Y-%m-%d %H:%M:%S')] [PID:$$] $1" >> "$LOG_FILE"
@@ -680,6 +681,9 @@ deploy_samba_share() {
   if command -v alterator-announce >/dev/null 2>&1; then
     alterator-announce "samba_shares" "deployed" || true
   fi
+  
+  mkdir -p "$(dirname "$DEPLOY_MARK")" || true
+  touch "$DEPLOY_MARK" || true
 
 cat <<EOF
 Samba successfully deployed. You can now share folders through the 'Settings' menu in alt-services.
@@ -734,6 +738,8 @@ undeploy_samba_share() {
   else
     log "Original smb.conf not found, restore skipped"
   fi
+
+  rm -f "$DEPLOY_MARK" || true
 
 cat <<EOF
 Samba disabled, smb.conf restored. Auto-backup created before undeploy.
@@ -790,17 +796,17 @@ status_samba_share() {
   smb_status=$(systemctl is-active smb.service 2>/dev/null || echo "inactive")
   nmb_status=$(systemctl is-active nmb.service 2>/dev/null || echo "inactive")
 
+  if [ -f "$DEPLOY_MARK" ]; then
+    deployed=true
+    state="deployed"
+  else
+    deployed=false
+    state="undeployed"
+  fi
+
   if [ "$smb_status" = "active" ] && [ "$nmb_status" = "active" ]; then
-    state="deployed"
-    deployed=true
-    started=true
-  elif [ "$smb_status" = "active" ] || [ "$nmb_status" = "active" ]; then
-    state="deployed"
-    deployed=true
     started=true
   else
-    state="undeployed"
-    deployed=false
     started=false
   fi
 
