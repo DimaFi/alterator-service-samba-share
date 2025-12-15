@@ -1003,7 +1003,7 @@ enum_value() {
       end"
 }
 
-# ------------ MAIN SCRIPT ------------
+# MAIN
 
 [ "$EUID" -ne 0 ] && error "Root required"
 
@@ -1017,46 +1017,39 @@ if [ -z "$operation" ] && [ $# -gt 0 ]; then
 fi
 
 # CREATE  
-c_share_name=$(echo "$input" | jq -r '.create.share_name // empty')
-c_share_path=$(echo "$input" | jq -r '.create.share_path // empty')
-c_access_user=$(echo "$input" | jq -r '.create.access_user // empty')
-c_access_type=$(echo "$input" | enum_value '.create.access_type')
-c_allowed_users=$(echo "$input" | jq -r '.create.allowed_users // empty')
-c_anonymous_enabled=$(echo "$input" | jq -r '.create.anonymous_enabled // empty')
-c_browsable=$(echo "$input" | jq -r '.create.browsable // empty') 
+c_share_name=$(echo "$input" | jq -r '.operation.create.share_name // empty')
+c_share_path=$(echo "$input" | jq -r '.operation.create.share_path // empty')
+c_access_user=$(echo "$input" | jq -r '.operation.create.access_user // empty')
+c_access_type=$(echo "$input" | enum_value '.operation.create.access_type')
+c_allowed_users=$(echo "$input" | jq -r '.operation.create.allowed_users // empty')
+c_anonymous_enabled=$(echo "$input" | jq -r '.operation.create.anonymous_enabled // empty')
+c_browsable=$(echo "$input" | jq -r '.operation.create.browsable // empty') 
 
 # UPDATE
-u_share_name=$(echo "$input" | jq -r '.update.share_name // empty')
-u_share_path=$(echo "$input" | jq -r '.update.share_path // empty')
-u_access_user=$(echo "$input" | jq -r '.update.access_user // empty')
-u_access_type=$(echo "$input" | enum_value '.update.access_type')
-u_allowed_users=$(echo "$input" | jq -r '.update.allowed_users // empty')
-u_delete_prev_allowed=$(echo "$input" | jq -r '.update.delete_prev_allowed // empty')
+u_share_name=$(echo "$input" | jq -r '.operation.update.share_name // empty')
+u_share_path=$(echo "$input" | jq -r '.operation.update.share_path // empty')
+u_access_user=$(echo "$input" | jq -r '.operation.update.access_user // empty')
+u_access_type=$(echo "$input" | enum_value '.operation.update.access_type')
+u_allowed_users=$(echo "$input" | jq -r '.operation.update.allowed_users // empty')
+u_delete_prev_allowed=$(echo "$input" | jq -r '.operation.update.delete_prev_allowed // empty')
 case "${u_delete_prev_allowed,,}" in
   true|1|yes|on) u_delete_prev_allowed=true ;;
   *)             u_delete_prev_allowed=false ;;
 esac
 u_anonymous_enabled=$(
   echo "$input" | jq -r '
-    if .update.anonymous_enabled == null then
-      ""
-    elif .update.anonymous_enabled == true then
-      "true"
-    elif .update.anonymous_enabled == false then
-      "false"
+    if (.operation.update | has("anonymous_enabled")) then
+      (if .operation.update.anonymous_enabled then "true" else "false" end)
     else
       ""
     end
   '
 )
+
 u_browsable=$(
   echo "$input" | jq -r '
-    if .update.browsable == null then
-      ""
-    elif .update.browsable == true then
-      "true"
-    elif .update.browsable == false then
-      "false"
+    if (.operation.update | has("browsable")) then
+      (if .operation.update.browsable then "true" else "false" end)
     else
       ""
     end
@@ -1064,7 +1057,7 @@ u_browsable=$(
 )
 
 # DELETE
-d_share_name=$(echo "$input" | jq -r '.delete.share_name // empty')
+d_share_name=$(echo "$input" | jq -r '.operation.delete.share_name // empty')
 
 backup_name=$(echo "$input" | jq -r '.backup_name // empty')
 
