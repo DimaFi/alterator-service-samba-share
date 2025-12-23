@@ -793,8 +793,17 @@ status_samba_share() {
   local started
   local shares_json
 
-  smb_status=$(systemctl is-active smb.service 2>/dev/null || echo "inactive")
-  nmb_status=$(systemctl is-active nmb.service 2>/dev/null || echo "inactive")
+  if systemctl is-active smb.service >/dev/null 2>&1; then
+    smb_status="active"
+  else
+    smb_status="inactive"
+  fi
+
+  if systemctl is-active nmb.service >/dev/null 2>&1; then
+    nmb_status="active"
+  else
+    nmb_status="inactive"
+  fi
 
   if [ -f "$DEPLOY_MARK" ]; then
     deployed=true
@@ -818,10 +827,6 @@ status_samba_share() {
   "state": "$state",
   "deployed": $deployed,
   "started": $started,
-  "services": {
-    "smb": "$smb_status",
-    "nmb": "$nmb_status"
-  },
   "shares": $shares_json,
   "message": {
     "ru": "Состояние Samba: $state",
