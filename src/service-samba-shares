@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# Chrony service provision
+# Samba service provision
 # Tool for provision samba share service
 #
 # Copyright (C) 2025 Filippenko Dmitry <dmitfilippenko@yandex.ru>
@@ -28,41 +28,65 @@ export SYSTEMD_PAGER=
 export LC_ALL=C
 set -euo pipefail
 
-
-
 . shell-getopt || true
 . shell-ini-config || true
 
 PROG_NAME="${0##*/}"
+VERSION="0.3-alt1"
 
 show_usage() {
     cat <<EOF
-Usage: $PROG_NAME [OPTIONS]
+Usage: $PROG_NAME [COMMAND] [OPTIONS]
 
 Tool for managing Samba shares.
 
-Options:
-  -h, --help          Show this help message and exit.
-  -v, --version       Show program's version number and exit.
-  --create            Create a new Samba share (requires JSON input).
-  --delete            Delete an existing Samba share (requires JSON input).
-  --update            Update an existing Samba share (requires JSON input).
-  --deploy            Deploy Samba services and configure initial state.
-  --undeploy          Disable Samba services and restore initial config.
-  --backup            Backup Samba configuration (optional name via JSON).
-  --restore           Restore Samba configuration from backup (optional name).
-  --start             Start Samba service.
-  --stop              Stop Samba service.
-  --status            Show status of Samba services and shares.
+Commands:
 
-Input for create, delete, update, backup, restore, deploy, and undeploy
-operations is expected as a JSON object via standard input.
+  status              Show status of Samba services and shares.
+  start               Start Samba services.
+  stop                Stop Samba services.
+  deploy              Deploy Samba services and initialize configuration.
+  undeploy            Disable Samba services and restore original configuration.
+
+  backup [NAME]       Create a backup of Samba configuration.
+                      If NAME is not specified, an automatic name is used.
+
+  restore [NAME]      Restore Samba configuration from backup.
+                      If NAME is not specified, the latest automatic backup is used.
+
+JSON-based commands (used by GUI / actl):
+
+  create              Create a new Samba share (JSON input required).
+  update              Update an existing Samba share (JSON input required).
+  delete              Delete a Samba share (JSON input required).
+
+Options:
+
+  -h, --help          Show this help message and exit.
+  -v, --version       Show program version and exit.
+
+Notes:
+
+  * Commands status, start, stop, deploy, undeploy, backup, and restore
+    can be executed directly from the command line.
+
+  * Commands create, update, and delete require JSON input via standard input
+    and are intended for use by GUI or actl.
 
 EOF
     exit 0
 }
 
-# If the --help or -h flag is passed, print help and exit.
+case "${1:-}" in
+  -h|--help)
+    show_usage
+    ;;
+  -v|--version)
+    echo "$PROG_NAME $VERSION"
+    exit 0
+    ;;
+esac
+
 [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]] && show_usage
 
 LOG_FILE="/var/log/samba-shares.log"
@@ -80,7 +104,7 @@ error() {
   echo "{\"status\": \"error\", \"message\": \"$1\"}"
   release_lock
   exit 1
-} 
+}
 
 get_samba_shares() {
   testparm -s 2>/dev/null | awk '
@@ -665,8 +689,33 @@ Shared folder successfully updated
 EOF
 }
 
+check_samba_installed() { 
+  if systemctl list-unit-files --no-pager 2>/dev/null | grep -qE '^(smb|samba)\.service'; then
+    return 0
+  fi
+
+  if command -v smbd >/dev/null 2>&1; then
+    return 0
+  fi
+
+  if [ -x /usr/sbin/smbd ] || [ -x /usr/bin/smbd ]; then
+    return 0
+  fi
+
+  if systemctl status smb.service >/dev/null 2>&1; then
+    return 0
+  fi
+  
+  if systemctl status samba.service >/dev/null 2>&1; then
+    return 0
+  fi
+
+  error "Samba not installed"
+}
+
+
 deploy_samba_share() {
-  command -v smbd >/dev/null || error "Samba not installed"
+  check_samba_installed
 
   # Save the original only once
   local original="/var/lib/alterator/service/service-samba-share/config-backup/smb-original.conf"
@@ -1012,8 +1061,25 @@ enum_value() {
 
 [ "$EUID" -ne 0 ] && error "Root required"
 
-# reading JSON from stdin (or "{}" by timeout)
-read -t 10 -r input || { log "Timeout when reading input data"; input="{}"; }
+CLI_WRAPPER="/usr/bin/service-samba-share-cli"
+
+# If stdin is NOT pipe, it means it is running from the console (JSON was not)
+# transfer control to the CLI wrapper
+if [ ! -p /dev/stdin ]; then
+  if [ -x "$CLI_WRAPPER" ]; then
+    # If there are no arguments - it status
+    if [ $# -eq 0 ]; then
+      exec "$CLI_WRAPPER" status
+    else
+      exec "$CLI_WRAPPER" "$@"
+    fi
+  fi
+fi
+
+input="{}"
+if [ -p /dev/stdin ]; then
+  read -r input || input="{}"
+fi
 
 operation=$(echo "$input" | enum_value '.operation')
 

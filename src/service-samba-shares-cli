@@ -1,0 +1,86 @@
+#!/bin/bash
+
+set -euo pipefail
+
+BACKEND="/usr/bin/service-samba-shares"
+
+op="${1:-status}"
+shift || true
+
+name=""
+path=""
+user=""
+access="rw"
+backup_name=""
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --name)        name="${2:-}"; shift 2 ;;
+    --path)        path="${2:-}"; shift 2 ;;
+    --user)        user="${2:-}"; shift 2 ;;
+    --access)      access="${2:-}"; shift 2 ;;
+    --backup-name) backup_name="${2:-}"; shift 2 ;;
+    -h|--help)
+      cat <<EOF
+Usage:
+  service-samba-share <op> [options]
+
+Ops:
+  status | start | stop | deploy | undeploy
+  create --name N --path P --user U --access (rw|ro)
+  delete --name N
+  backup [--backup-name NAME]
+  restore [--backup-name NAME]
+EOF
+      exit 0
+      ;;
+    *) echo "Unknown arg: $1" >&2; exit 2 ;;
+  esac
+done
+
+access_obj='{"rw":{}}'
+[ "$access" = "ro" ] && access_obj='{"ro":{}}'
+
+case "$op" in
+  status|start|stop|deploy|undeploy)
+    jq -n --arg op "$op" '{operation: $op}' | "$BACKEND"
+    ;;
+  create)
+    [ -z "$name" ] && { echo "create: --name required" >&2; exit 2; }
+    [ -z "$path" ] && { echo "create: --path required" >&2; exit 2; }
+    [ -z "$user" ] && { echo "create: --user required" >&2; exit 2; }
+
+    jq -n \
+      --arg name "$name" \
+      --arg path "$path" \
+      --arg user "$user" \
+      --argjson access "$access_obj" \
+      '{
+        operation: {
+          create: {
+            share_name: $name,
+            share_path: $path,
+            access_user: $user,
+            access_type: $access
+          }
+        }
+      }' | "$BACKEND"
+    ;;
+  delete)
+    [ -z "$name" ] && { echo "delete: --name required" >&2; exit 2; }
+    jq -n --arg name "$name" '{operation:{delete:{share_name:$name}}}' | "$BACKEND"
+    ;;
+  backup|restore)
+    jq -n \
+      --arg op "$op" \
+      --arg bn "$backup_name" \
+      '{
+        operation: $op,
+        backup_name: (if $bn=="" then empty else $bn end)
+      }' | "$BACKEND"
+    ;;
+  *)
+    echo "Unknown operation: $op" >&2
+    exit 2
+    ;;
+esac
