@@ -12,6 +12,7 @@ path=""
 user=""
 access="rw"
 backup_name=""
+overwrite_existing_backup=false
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -20,17 +21,25 @@ while [ $# -gt 0 ]; do
     --user)        user="${2:-}"; shift 2 ;;
     --access)      access="${2:-}"; shift 2 ;;
     --backup-name) backup_name="${2:-}"; shift 2 ;;
+
+    --overwrite-existing) overwrite_existing_backup=true; shift ;;
+
     -h|--help)
       cat <<EOF
 Usage:
-  service-samba-share <op> [options]
+  service-samba-shares <op> [options]
 
 Ops:
   status | start | stop | deploy | undeploy
-  create --name N --path P --user U --access (rw|ro)
-  delete --name N
-  backup [--backup-name NAME]
+  create  --name N --path P --user U --access (rw|ro)
+  delete  --name N
+  backup  [--backup-name NAME] [--overwrite-existing]
   restore [--backup-name NAME]
+
+Examples:
+  service-samba-shares backup --backup-name test1
+  service-samba-shares backup --backup-name test1 --overwrite-existing
+
 EOF
       exit 0
       ;;
@@ -63,20 +72,31 @@ case "$op" in
             access_user: $user,
             access_type: $access
           }
-        }
+        } 
       }' | "$BACKEND"
     ;;
   delete)
     [ -z "$name" ] && { echo "delete: --name required" >&2; exit 2; }
     jq -n --arg name "$name" '{operation:{delete:{share_name:$name}}}' | "$BACKEND"
     ;;
-  backup|restore)
+  backup)
+    jq -n \
+      --arg op "$op" \
+      --arg bn "$backup_name" \
+      --argjson ow "$overwrite_existing_backup" \
+      '{
+        operation: $op,
+        backup_name: (if $bn=="" then null else $bn end),
+        overwrite_existing_backup: $ow
+      }' | "$BACKEND"
+    ;;
+  restore)
     jq -n \
       --arg op "$op" \
       --arg bn "$backup_name" \
       '{
         operation: $op,
-        backup_name: (if $bn=="" then empty else $bn end)
+        backup_name: (if $bn=="" then null else $bn end)
       }' | "$BACKEND"
     ;;
   *)

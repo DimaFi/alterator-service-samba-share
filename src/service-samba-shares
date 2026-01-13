@@ -48,11 +48,14 @@ Commands:
   deploy              Deploy Samba services and initialize configuration.
   undeploy            Disable Samba services and restore original configuration.
 
-  backup [NAME]       Create a backup of Samba configuration.
+  backup [--backup-name NAME] [--overwrite-existing]
+                      Create a backup of Samba configuration.
                       If NAME is not specified, an automatic name is used.
+                      By default, backup is NOT overwritten if the name exists.
 
-  restore [NAME]      Restore Samba configuration from backup.
-                      If NAME is not specified, the latest automatic backup is used.
+  restore [--backup-name NAME]
+                      Restore Samba configuration from backup.
+                      If NAME is not specified, the latest backup is used.
 
 JSON-based commands (used by GUI / actl):
 
@@ -66,6 +69,10 @@ Options:
   -v, --version       Show program version and exit.
 
 Notes:
+
+  * For console usage prefer running commands directly:
+      service-samba-shares backup --backup-name mybackup
+      service-samba-shares backup --backup-name mybackup --overwrite-existing
 
   * Commands status, start, stop, deploy, undeploy, backup, and restore
     can be executed directly from the command line.
@@ -889,6 +896,7 @@ EOF
 
 backup_all() {
   local backup_name="$1"
+  local overwrite_existing_backup="$2"
 
   # Backup storage directories (left the same as before)
   local base_dir="/var/lib/alterator/service/service-samba-share"
@@ -906,6 +914,22 @@ backup_all() {
 
   local config_file="$config_dir/${backup_name}.conf"
   local data_file="$data_dir/${backup_name}.tar.gz"
+
+  # ignore existing backup
+  if [ "$overwrite_existing_backup" != "true" ]; then
+    if [ -e "$config_file" ] || [ -e "$data_file" ]; then
+      echo "{
+      \"status\": \"skipped\",
+      \"config\": $( [ -e "$config_file" ] && printf '\"%s\"' "$config_file" || echo null ),
+      \"data\": $( [ -e "$data_file" ] && printf '\"%s\"' "$data_file" || echo null ),
+      \"message\": {
+        \"ru\": \"Бэкап с таким именем уже существует — перезапись отключена\",
+        \"en\": \"Backup with the same name already exists — overwrite is disabled\" 
+        }
+      }"
+      return 2
+    fi
+  fi
 
   # Configuration backup — always
   if ! cp /etc/samba/smb.conf "$config_file"; then
@@ -1132,6 +1156,8 @@ d_share_name=$(echo "$input" | jq -r '.operation.delete.share_name // empty')
 
 backup_name=$(echo "$input" | jq -r '.backup_name // empty')
 
+overwrite_existing_backup=$(echo "$input" | jq -r '.overwrite_existing_backup // false')
+
 to_bool() {
   case "${1,,}" in
     true|1|yes|on) echo true ;;
@@ -1141,6 +1167,8 @@ to_bool() {
 
 c_anonymous_enabled=$(to_bool "$c_anonymous_enabled")
 c_browsable=$(to_bool "$c_browsable")
+
+overwrite_existing_backup=$(to_bool "$overwrite_existing_backup")
 
 case "$operation" in
   create)
@@ -1169,7 +1197,7 @@ case "$operation" in
   undeploy) undeploy_samba_share ;;
   start)    start_samba_share ;;
   stop)     stop_samba_share ;;
-  backup)   backup_all "$backup_name" ;;
+  backup)   backup_all "$backup_name" "$overwrite_existing_backup";;
   restore)  restore_all "$backup_name" ;;
 
   *)
