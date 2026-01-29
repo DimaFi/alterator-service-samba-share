@@ -11,6 +11,10 @@ comment.ru = "Для управления общими папками Samba"
 enable_force_deploy = true
 no_default_diag = true
 
+# [diag_tools.diag_samba_share]
+# bus = "system"
+# path = "/org/altlinux/alterator/diag_samba_share"
+
 # STATUS
 [parameters.shares]
 display_name.en = "Samba Shares"
@@ -205,12 +209,6 @@ comment.ru = "Уникальное имя общей папки Samba"
 type = "string"
 
 # Resources
-[resources.smb_conf]
-display_name.en = "Samba Configuration File"
-display_name.ru = "Конфигурационный файл Samba"
-type = "file"
-path.value = "/etc/samba/smb.conf"
-
 [resources.backups]
 display_name.en = "Samba Backup Recovery files"
 display_name.ru = "Файлы резервного восстанавления Samba"
@@ -255,3 +253,13 @@ type = "directory"
 
 [resources.backup_dir.path]
 value = "/var/lib/alterator/service/service-samba-share"
+
+[resources.samba_dir]
+display_name.ru = "Каталог samba"
+display_name.en = "Directory samba"
+comment.ru = "Здесь конфигурационные файлы"
+comment.en = "Here are the configuration files"
+type = "directory"
+
+[resources.samba_dir.path]
+value = "etc/samba"
