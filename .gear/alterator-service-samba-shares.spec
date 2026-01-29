@@ -1,7 +1,7 @@
 %define _unpackaged_files_terminate_build 1
 %define service service-samba-shares
 Name: alterator-service-samba-shares
-Version: 0.3
+Version: 0.4
 Release: alt1
 
 Summary: Service for managment samba shares
@@ -39,6 +39,17 @@ install -p -D -m644 src/%service.service %buildroot%_alterator_datadir/services/
 %_bindir/%service
 
 %changelog
+* Thu Jan 29 2026 Evgenii Sozonov <arzdez@altlinux.org> 0.4-alt1
+- Change resources (thx Dmitry Filippenko)
+- Add optional overwrite protection for backups (thx Dmitry Filippenko)
+- Improve CLI handling and Samba installation checks (thx Dmitry Filippenko)
+- Fix actl status output (thx Dmitry Filippenko)
+- Fix processing of nested enum parameters when selecting an
+  operation (thx Dmitry Filippenko)
+- Fix start/stop button (thx Dmitry Filippenko)
+- Add 'exit_status = true' for new version of executor (thx Dmitry Filippenko)
+- ci: add secret scanning (thx Maria Alexeeva)
+
 * Wed Nov 26 2025 Evgenii Sozonov <arzdez@altlinux.org> 0.3-alt1
 - Add acl managment
 - Add backup and restore for shated folders
