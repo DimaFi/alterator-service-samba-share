@@ -28,11 +28,12 @@
 
 | Файл                                   | Описание                                      | Путь                                                           |
 |----------------------------------------|-----------------------------------------------|----------------------------------------------------------------|
-| Основной скрипт                        | CLI-скрипт управления Samba-шарами            | `/usr/bin/service-samba-shares`                               |
-| Backend-файл                           | Логика backend для Alterator                  | `/usr/share/alterator/backends/service-samba-shares.backend`  |
-| Описание сервиса для Alterator         | Файл `.service` для интерфейса Alterator      | `/usr/share/alterator/service/service-samba-shares.service`   |
-| Каталог резервных копий конфигурации   | Хранение бэкапов (используется модулем)       | `/var/lib/alterator/service/service-samba-shares/config-backup` |
-| Каталог данных для backup/restore      | Дополнительные данные для резервирования      | `/var/lib/alterator/service/service-samba-shares/backup`      |
+| Основной скрипт                        | CLI-скрипт управления Samba-шарами            | `/usr/bin/service-samba-shares`                                |
+| Основной скрипт для AD/DC              | CLI-скрипт управления Samba-шарами            | `/usr/bin/service-samba-shares-ad`                             |
+| Backend-файл                           | Логика backend для Alterator                  | `/usr/share/alterator/backends/service-samba-shares.backend`   |
+| Описание сервиса для Alterator         | Файл `.service` для интерфейса Alterator      | `/usr/share/alterator/service/service-samba-shares.service`    |
+| Каталог резервных копий конфигурации   | Хранение бэкапов (используется модулем)       | `/var/lib/alterator/service/service-samba-shares/config-backup/...` |
+| Каталог данных для backup/restore      | Дополнительные данные для резервирования      | `/var/lib/alterator/service/service-samba-shares/backups/...`      |
 
 ---
 

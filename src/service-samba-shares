@@ -26,7 +26,7 @@
 
 export SYSTEMD_PAGER=
 export LC_ALL=C
-set -euo pipefail
+set -euo pipefail 
 
 . shell-getopt || true
 . shell-ini-config || true
@@ -111,6 +111,21 @@ error() {
   echo "{\"status\": \"error\", \"message\": \"$1\"}"
   release_lock
   exit 1
+}
+
+SMB_CONF="/etc/samba/smb.conf"
+
+is_ad_dc_mode() {
+  # 1) Prefer testparm (most reliable)
+  if command -v testparm >/dev/null 2>&1; then
+    local role
+    role="$(testparm -s --parameter-name='server role' 2>/dev/null || true)"
+    echo "$role" | grep -qi "active directory domain controller" && return 0
+  fi
+
+  # 2) Fallback: grep smb.conf
+  [ -f "$SMB_CONF" ] || return 1
+  grep -qiE '^[[:space:]]*server role[[:space:]]*=[[:space:]]*active directory domain controller[[:space:]]*$' "$SMB_CONF"
 }
 
 get_samba_shares() {
@@ -300,8 +315,8 @@ strip_nobody() {
   | awk 'BEGIN{IGNORECASE=1}
          {
            u = tolower($0)
-           if (u == "" || u == "nobody") next  # пропускаем пустое и nobody
-           if (!seen[u]++) print               # убираем дубли
+           if (u == "" || u == "nobody") next
+           if (!seen[u]++) print
          }' \
   | paste -sd',' -
 }
@@ -328,7 +343,7 @@ apply_fs_acl_for_valid_users() {
   # to avoid accumulating garbage with every update
   setfacl -b "$path" 2>/dev/null || true
 
-  # Mask — full access so that ACLs are not cut by the mask
+  # full access so that ACLs are not cut by the mask
   setfacl -m m::rwx "$path" 2>/dev/null || true
   setfacl -d -m m::rwx "$path" 2>/dev/null || true
 
@@ -898,10 +913,9 @@ backup_all() {
   local backup_name="$1"
   local overwrite_existing_backup="$2"
 
-  # Backup storage directories (left the same as before)
   local base_dir="/var/lib/alterator/service/service-samba-share"
   local config_dir="$base_dir/config-backup"
-  local data_dir="$base_dir/data-backup"
+  local data_dir="$base_dir/backups"
 
   mkdir -p "$config_dir" "$data_dir" || error "Failed to create backup directories"
 
@@ -992,7 +1006,7 @@ restore_all() {
 
   local base_dir="/var/lib/alterator/service/service-samba-share"
   local config_dir="$base_dir/config-backup"
-  local data_dir="$base_dir/data-backup"
+  local data_dir="$base_dir/backups"
 
   mkdir -p "$config_dir" "$data_dir" || error "Failed to create backup directories"
 
@@ -1084,6 +1098,16 @@ enum_value() {
 # MAIN
 
 [ "$EUID" -ne 0 ] && error "Root required"
+
+AD_BACKEND="/usr/bin/service-samba-shares-ad"
+
+if is_ad_dc_mode; then
+  if [ -x "$AD_BACKEND" ]; then
+    exec "$AD_BACKEND" "$@"
+  else
+    error "AD/DC detected, but AD backend not found: $AD_BACKEND"
+  fi
+fi
 
 CLI_WRAPPER="/usr/bin/service-samba-share-cli"
 

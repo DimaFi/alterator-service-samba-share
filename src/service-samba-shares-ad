@@ -1,0 +1,1287 @@
+#!/bin/bash
+
+# Samba service provision from AD/DC backend
+# Tool for provision samba share service
+#
+# Copyright (C) 2025 Filippenko Dmitry <dmitfilippenko@yandex.ru>
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+# shellcheck disable=SC2034
+# shellcheck disable=SC1091
+# shellcheck disable=SC2086
+# shellcheck disable=SC2317
+# shellcheck disable=SC3037
+
+export SYSTEMD_PAGER=
+export LC_ALL=C
+set -euo pipefail
+
+. shell-getopt || true
+. shell-ini-config || true
+
+PROG_NAME="${0##*/}"
+VERSION="0.3-alt1"
+
+show_usage() {
+    cat <<EOF
+Usage: $PROG_NAME [COMMAND] [OPTIONS]
+
+Tool for managing Samba shares (AD/DC backend).
+
+Commands:
+
+  status              Show status of Samba services and shares.
+  start               Reload Samba config (AD/DC safe).
+  stop                No-op in AD/DC (safe), returns ok.
+  deploy              Ensure include + shares file and mark deployed.
+  undeploy            Remove deployed mark only (does not touch AD config/services).
+
+  backup [--backup-name NAME] [--overwrite-existing]
+                      Create a backup of Samba configuration.
+                      If NAME is not specified, an automatic name is used.
+                      By default, backup is NOT overwritten if the name exists.
+
+  restore [--backup-name NAME]
+                      Restore Samba configuration from backup.
+                      If NAME is not specified, the latest backup is used.
+
+JSON-based commands (used by GUI / actl):
+
+  create              Create a new Samba share (JSON input required).
+  update              Update an existing Samba share (JSON input required).
+  delete              Delete a Samba share (JSON input required).
+
+Options:
+
+  -h, --help          Show this help message and exit.
+  -v, --version       Show program version and exit.
+
+Notes:
+
+  * AD/DC backend writes shares into:
+      /etc/samba/shares.d/samba-shares.conf
+
+  * smb.conf must contain:
+      include = /etc/samba/shares.d/samba-shares.conf
+
+EOF
+    exit 0
+}
+
+case "${1:-}" in
+  -h|--help)
+    show_usage
+    ;;
+  -v|--version)
+    echo "$PROG_NAME $VERSION"
+    exit 0
+    ;;
+esac
+
+[[ "${1:-}" == "--help" || "${1:-}" == "-h" ]] && show_usage
+
+LOG_FILE="/var/log/samba-shares.log"
+DEPLOY_MARK="/var/lib/alterator/service/service-samba-share/deployed"
+
+SMB_CONF="/etc/samba/smb.conf"
+SHARES_DIR="/etc/samba/shares.d"
+SHARES_CONF="$SHARES_DIR/samba-shares.conf"
+INCLUDE_LINE="include = $SHARES_CONF"
+INCLUDE_MARK="# managed by service-samba-shares"
+
+log() {
+  echo "[$(date '+%Y-%m-%d %H:%M:%S')] [PID:$$] $1" >> "$LOG_FILE"
+}
+
+release_lock() {
+  :
+}
+
+error() {
+  echo "{\"status\": \"error\", \"message\": \"$1\"}"
+  release_lock
+  exit 1
+}
+
+# AD/DC helpers
+
+ensure_include_file() {
+  mkdir -p "$SHARES_DIR" || error "Failed to create $SHARES_DIR"
+  if [ ! -f "$SHARES_CONF" ]; then
+    cat >"$SHARES_CONF" <<EOF
+# Samba shares managed by service-samba-shares
+# This file is included from $SMB_CONF
+
+EOF
+    chmod 0644 "$SHARES_CONF" || true
+  fi
+}
+
+ensure_include_in_smbconf() {
+  [ -f "$SMB_CONF" ] || error "smb.conf not found: $SMB_CONF"
+
+  if grep -nE "^[[:space:]]*include[[:space:]]*=[[:space:]]*$(printf '%s' "$SHARES_CONF" | sed 's/[.[\*^$(){}+?|\\/]/\\&/g')[[:space:]]*(#.*)?$" "$SMB_CONF" >/dev/null 2>&1; then
+    return 0
+  fi
+
+  local tmp
+  tmp=$(mktemp) || error "Cannot create temp file"
+
+  awk -v ins="$INCLUDE_LINE $INCLUDE_MARK" '
+    function ltrim(s){ sub(/^[ \t]+/, "", s); return s }
+    function rtrim(s){ sub(/[ \t]+$/, "", s); return s }
+    function trim(s){ return rtrim(ltrim(s)) }
+
+    BEGIN { in_global=0; inserted=0 }
+
+    /^[[:space:]]*\[global\][[:space:]]*$/ {
+      print
+      in_global=1
+      next
+    }
+
+    # Next section => if we were in [global] and not inserted -> insert before leaving it
+    /^[[:space:]]*\[.*\][[:space:]]*$/ {
+      if (in_global && !inserted) {
+        print "  " ins
+        inserted=1
+      }
+      in_global=0
+      print
+      next
+    }
+
+    {
+      # If inside global, also detect duplicates loosely
+      if (in_global) {
+        line=$0
+        t=tolower(trim(line))
+        # any include to that file -> treat as present
+        if (t ~ "^include[ \t]*=") {
+          # nothing
+        }
+      }
+      print
+    }
+
+    END {
+      if (in_global && !inserted) {
+        print "  " ins
+      }
+    }
+  ' "$SMB_CONF" > "$tmp" || { rm -f "$tmp"; error "Failed to edit smb.conf"; }
+
+  # Validate config
+  testparm -s "$tmp" >/dev/null 2>&1 || { rm -f "$tmp"; error "Configuration error after include insertion"; }
+
+  mv "$tmp" "$SMB_CONF" || { rm -f "$tmp"; error "Failed to update smb.conf"; }
+  chmod 0644 "$SMB_CONF" || true
+}
+
+include_present() {
+  grep -qE "^[[:space:]]*include[[:space:]]*=[[:space:]]*$(printf '%s' "$SHARES_CONF" | sed 's/[.[\*^$(){}+?|\\/]/\\&/g')[[:space:]]*(#.*)?$" "$SMB_CONF"
+}
+
+remove_include_from_smbconf() {
+  [ -f "$SMB_CONF" ] || error "smb.conf not found: $SMB_CONF"
+  local tmp
+  tmp=$(mktemp) || error "Cannot create temp file"
+
+  # delete only our include SHARES_CONF
+  awk -v p="$SHARES_CONF" '
+    BEGIN { }
+    {
+      line=$0
+      # match: include = /etc/samba/shares.d/samba-shares.conf
+      # and remove the entire line
+      if (line ~ "^[ \t]*include[ \t]*=[ \t]*" p "([ \t]*#.*)?$") next
+      print
+    }
+  ' "$SMB_CONF" > "$tmp" || { rm -f "$tmp"; error "Failed to edit smb.conf"; }
+
+  testparm -s "$tmp" >/dev/null 2>&1 || { rm -f "$tmp"; error "Configuration error after include removal"; }
+  mv "$tmp" "$SMB_CONF" || { rm -f "$tmp"; error "Failed to update smb.conf"; }
+  chmod 0644 "$SMB_CONF" || true
+}
+
+
+reload_samba_ad_if_active() {
+  # AD/DC usually runs samba.service (not smb/nmb)
+  if systemctl is-active samba.service >/dev/null 2>&1; then
+    log "AD/DC: systemctl reload samba.service"
+    systemctl reload samba.service >>"$LOG_FILE" 2>&1 || {
+      # fallback restart (safe-ish)
+      log "AD/DC: reload failed, trying restart samba.service"
+      systemctl restart samba.service >>"$LOG_FILE" 2>&1 || true
+    }
+  fi
+}
+
+check_samba_installed() {
+  command -v testparm >/dev/null 2>&1 || error "Samba not installed (testparm not found)"
+  [ -f "$SMB_CONF" ] || error "smb.conf not found: $SMB_CONF"
+}
+
+# ---------------- shares parsing ----------------
+
+get_samba_shares() {
+  testparm -s 2>/dev/null | awk '
+    BEGIN {
+      print "["
+      first = 1
+    }
+
+    /^\[.*\]$/ {
+      if (share != "" && path != "") {
+        if (!first) printf(",\n"); else first = 0
+
+        access_type = "ro"
+        if (tolower(writable) == "yes" || tolower(readonly) == "no") access_type = "rw"
+
+        en = "true"
+        if (tolower(browsable) == "no") en = "false"
+
+        anon = "false"
+        if (tolower(guest_ok) == "yes") anon = "true"
+
+        printf("  {\"share_name\":\"%s\",\"share_path\":\"%s\",\"access_type\":\"%s\",\"access_user\":\"\",\"enabled\":%s,\"allowed_users\":\"%s\",\"anonymous_enabled\":%s}", share, path, access_type, en, allowed_users, anon)
+      }
+
+      share = substr($0, 2, length($0) - 2)
+      path = ""; writable = ""; readonly = ""; allowed_users = ""; browsable = ""; guest_ok = ""
+      next
+    }
+
+    /^[[:space:]]*path[[:space:]]*=/ {
+      sub(/^[[:space:]]*path[[:space:]]*=[[:space:]]*/, "")
+      path = $0
+      next
+    }
+
+    /^[[:space:]]*writable[[:space:]]*=/ {
+      sub(/^[[:space:]]*writable[[:space:]]*=[[:space:]]*/, "")
+      writable = $0
+      next
+    }
+
+    /^[[:space:]]*read only[[:space:]]*=/ {
+      sub(/^[[:space:]]*read only[[:space:]]*=[[:space:]]*/, "")
+      readonly = $0
+      next
+    }
+
+    /^[[:space:]]*valid users[[:space:]]*=/ {
+      sub(/^[[:space:]]*valid users[[:space:]]*=[[:space:]]*/, "")
+      allowed_users = $0
+      next
+    }
+
+    /^[[:space:]]*browseable[[:space:]]*=/ {
+      sub(/^[[:space:]]*browseable[[:space:]]*=[[:space:]]*/, "")
+      browsable = $0
+      next
+    }
+
+    /^[[:space:]]*browsable[[:space:]]*=/ {
+      sub(/^[[:space:]]*browsable[[:space:]]*=[[:space:]]*/, "")
+      browsable = $0
+      next
+    }
+
+    /^[[:space:]]*guest ok[[:space:]]*=/ {
+      sub(/^[[:space:]]*guest ok[[:space:]]*=[[:space:]]*/, "")
+      guest_ok = $0
+      next
+    }
+
+    /^\s*$/ {
+      if (share != "" && path != "") {
+        if (!first) printf(",\n"); else first = 0
+
+        access_type = "ro"
+        if (tolower(writable) == "yes" || tolower(readonly) == "no") access_type = "rw"
+
+        en = "true"
+        if (tolower(browsable) == "no") en = "false"
+
+        anon = "false"
+        if (tolower(guest_ok) == "yes") anon = "true"
+
+        printf("  {\"share_name\":\"%s\",\"share_path\":\"%s\",\"access_type\":\"%s\",\"access_user\":\"\",\"enabled\":%s,\"allowed_users\":\"%s\",\"anonymous_enabled\":%s}", share, path, access_type, en, allowed_users, anon)
+      }
+
+      share = ""; path = ""; writable = ""; readonly = ""; allowed_users = ""; browsable = ""; guest_ok = ""
+    }
+
+    END {
+      if (share != "" && path != "") {
+        if (!first) printf(",\n")
+
+        access_type = "ro"
+        if (tolower(writable) == "yes" || tolower(readonly) == "no") access_type = "rw"
+
+        en = "true"
+        if (tolower(browsable) == "no") en = "false"
+
+        anon = "false"
+        if (tolower(guest_ok) == "yes") anon = "true"
+
+        printf("  {\"share_name\":\"%s\",\"share_path\":\"%s\",\"access_type\":\"%s\",\"access_user\":\"\",\"enabled\":%s,\"allowed_users\":\"%s\",\"anonymous_enabled\":%s}", share, path, access_type, en, allowed_users, anon)
+      }
+
+      print "\n]"
+    }
+  '
+}
+
+get_managed_shares() {
+  ensure_include_file
+
+  awk '
+    BEGIN { print "["; first=1 }
+
+    /^\[.*\]$/ {
+      if (share != "" && path != "") {
+        if (!first) printf(",\n"); else first=0
+
+        access_type="ro"
+        if (tolower(writable)=="yes" || tolower(readonly)=="no") access_type="rw"
+
+        en="true"
+        if (tolower(browsable)=="no") en="false"
+
+        anon="false"
+        if (tolower(guest_ok)=="yes") anon="true"
+
+        printf("  {\"share_name\":\"%s\",\"share_path\":\"%s\",\"access_type\":\"%s\",\"access_user\":\"\",\"enabled\":%s,\"allowed_users\":\"%s\",\"anonymous_enabled\":%s}",
+          share, path, access_type, en, allowed_users, anon)
+      }
+
+      share = substr($0, 2, length($0) - 2)
+      path=""; writable=""; readonly=""; allowed_users=""; browsable=""; guest_ok=""
+      next
+    }
+
+    /^[[:space:]]*path[[:space:]]*=/ {
+      sub(/^[[:space:]]*path[[:space:]]*=[[:space:]]*/, "")
+      path=$0; next
+    }
+
+    /^[[:space:]]*writable[[:space:]]*=/ {
+      sub(/^[[:space:]]*writable[[:space:]]*=[[:space:]]*/, "")
+      writable=$0; next
+    }
+
+    /^[[:space:]]*read only[[:space:]]*=/ {
+      sub(/^[[:space:]]*read only[[:space:]]*=[[:space:]]*/, "")
+      readonly=$0; next
+    }
+
+    /^[[:space:]]*valid users[[:space:]]*=/ {
+      sub(/^[[:space:]]*valid users[[:space:]]*=[[:space:]]*/, "")
+      allowed_users=$0; next
+    }
+
+    /^[[:space:]]*(browseable|browsable)[[:space:]]*=/ {
+      sub(/^[[:space:]]*(browseable|browsable)[[:space:]]*=[[:space:]]*/, "")
+      browsable=$0; next
+    }
+
+    /^[[:space:]]*guest ok[[:space:]]*=/ {
+      sub(/^[[:space:]]*guest ok[[:space:]]*=[[:space:]]*/, "")
+      guest_ok=$0; next
+    }
+
+    END {
+      if (share != "" && path != "") {
+        if (!first) printf(",\n")
+
+        access_type="ro"
+        if (tolower(writable)=="yes" || tolower(readonly)=="no") access_type="rw"
+
+        en="true"
+        if (tolower(browsable)=="no") en="false"
+
+        anon="false"
+        if (tolower(guest_ok)=="yes") anon="true"
+
+        printf("  {\"share_name\":\"%s\",\"share_path\":\"%s\",\"access_type\":\"%s\",\"access_user\":\"\",\"enabled\":%s,\"allowed_users\":\"%s\",\"anonymous_enabled\":%s}",
+          share, path, access_type, en, allowed_users, anon)
+      }
+      print "\n]"
+    }
+  ' "$SHARES_CONF"
+}
+
+get_fs_owner() {
+  local p="$1"
+  [ -e "$p" ] || { echo ""; return; }
+  if command -v getfacl >/dev/null 2>&1; then
+    getfacl -p --absolute-names "$p" 2>/dev/null | awk -F': ' '/^# owner:/{print $2; exit}'
+  else
+    stat -c '%U' "$p" 2>/dev/null || echo ""
+  fi
+}
+
+augment_shares_with_owner() {
+  local json="$1"
+  echo "$json" | jq -c '.[]' | while read -r item; do
+    local path owner
+    path=$(echo "$item" | jq -r '.share_path')
+    owner=$(get_fs_owner "$path")
+    if [ -n "$owner" ]; then
+      echo "$item" | jq --arg owner "$owner" '. + {access_user: $owner}'
+    else
+      echo "$item"
+    fi
+  done | jq -s '.'
+}
+
+get_share_current() {
+  local name="$1"
+  local cur
+
+  # search in /etc/samba/shares.d/samba-shares.conf
+  cur=$(augment_shares_with_owner "$(get_managed_shares)" \
+    | jq -c --arg n "$name" '.[] | select(.share_name==$n)')
+
+  [ -z "$cur" ] && error "Share not found: $name"
+  echo "$cur"
+}
+
+
+remove_share_section() {
+  # AD/DC removes/edits shares in SHARES_CONF
+  local share_name="$1"
+  local conf="$SHARES_CONF"
+  [ -f "$conf" ] || ensure_include_file
+
+  local TMP
+  TMP=$(mktemp) || error "Cannot create temp file"
+
+  awk -v target="$share_name" '
+    function trim(s){ gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
+    BEGIN { insec=0 }
+    /^\[.*\]$/ {
+      hdr = substr($0, 2, length($0)-2);
+      hdr = trim(hdr);
+      if (insec) { insec=0 }
+      if (hdr == target) { insec=1; next }
+    }
+    insec { next }
+    { print }
+  ' "$conf" > "$TMP" || { rm -f "$TMP"; error "Failed to edit shares conf"; }
+
+  # Validate whole samba config after change
+  testparm -s "$SMB_CONF" >/dev/null 2>&1 || { rm -f "$TMP"; error "Configuration error after section removal"; }
+
+  mv "$TMP" "$conf" || { rm -f "$TMP"; error "Failed to update shares conf"; }
+  chmod 0644 "$conf" || true
+}
+
+csv_to_lines() {
+  tr ', ' '\n' \
+  | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' \
+  | sed '/^$/d' \
+  | awk 'BEGIN{IGNORECASE=1}!seen[tolower($0)]++'
+}
+
+join_csv() {
+  paste -sd',' -
+}
+
+strip_nobody() {
+  printf '%s\n' "$1" \
+  | tr ',' '\n' \
+  | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' \
+  | awk 'BEGIN{IGNORECASE=1}
+         {
+           u = tolower($0)
+           if (u == "" || u == "nobody") next
+           if (!seen[u]++) print
+         }' \
+  | paste -sd',' -
+}
+
+apply_fs_acl_for_valid_users() {
+  local path="$1"
+  local users_csv="$2"
+  local owner="$3"
+  local access_type="$4"
+
+  command -v setfacl >/dev/null 2>&1 || return 0
+
+  local perms
+  if [ "$access_type" = "rw" ]; then
+    perms="rwx"
+  else
+    perms="rx"
+  fi
+
+  local users
+  users=$(printf '%s\n' "$users_csv" | csv_to_lines)
+
+  setfacl -b "$path" 2>/dev/null || true
+
+  setfacl -m m::rwx "$path" 2>/dev/null || true
+  setfacl -d -m m::rwx "$path" 2>/dev/null || true
+
+  while IFS= read -r u; do
+    [ -z "$u" ] && continue
+    if [ "$u" = "$owner" ]; then
+      continue
+    fi
+    setfacl -m u:"$u":"$perms" "$path" 2>/dev/null || true
+    setfacl -d -m u:"$u":"$perms" "$path" 2>/dev/null || true
+  done <<< "$users"
+}
+
+# --------------------------------------------
+
+create_share() {
+  local share_name="$1"
+  local share_path="$2"
+  local access_user="$3"
+  local access_type="$4"
+  local allowed_users="$5"
+  local anonymous_enabled="${6:-false}"
+  local browsable="${7:-true}"
+
+  log "AD/DC Create shared folder: $share_name on path '$share_path'"
+
+  if [ -z "$share_name" ] || [ -z "$share_path" ] || [ -z "$access_user" ] || [ -z "$access_type" ]; then
+    error "Required parameters for creation are not set."
+  fi
+
+  if ! id "$access_user" >/dev/null 2>&1; then
+      error "User $access_user does not exist"
+  fi
+  local user_group
+  user_group=$(id -gn "$access_user")
+
+  mkdir -p "$share_path" || error "Couldn't create folder '$share_path'"
+  chown -R "$access_user:$user_group" "$share_path" || error "Couldn't set owner $access_user:$user_group"
+
+  if [ "$access_type" == "rw" ]; then
+    chmod 2770 "$share_path" || error "Couldn't set permissions 2770"
+  else
+    chmod 2750 "$share_path" || error "Couldn't set permissions 2750"
+  fi
+
+  ensure_include_file
+  ensure_include_in_smbconf
+
+  # Check share existence in SHARES_CONF (not smb.conf)
+  grep -q "^\[$share_name\]" "$SHARES_CONF" && error "Shared folder [$share_name] already exists"
+
+  valid_users=$(printf '%s' "$access_user${allowed_users:+,$allowed_users}" \
+    | tr ',' '\n' \
+    | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' \
+    | awk '!seen[$0]++' \
+    | paste -sd',' -)
+
+  if [ "$anonymous_enabled" = "true" ]; then
+    valid_users=$(printf '%s\nnobody\n' "$valid_users" \
+      | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' \
+      | awk '!seen[$0]++' | paste -sd',' -)
+  fi
+
+  apply_fs_acl_for_valid_users "$share_path" "$valid_users" "$access_user" "$access_type"
+
+  if [ "$anonymous_enabled" = "true" ]; then
+    chmod 2775 "$share_path" || true
+  fi
+
+  local smb_writable
+  if [ "$access_type" = "rw" ]; then
+    smb_writable="yes"
+  else
+    smb_writable="no"
+  fi
+
+  local smb_browsable
+  if [ "$browsable" = "false" ]; then
+    smb_browsable="no"
+  else
+    smb_browsable="yes"
+  fi
+
+  local TEMP_FILE
+  TEMP_FILE=$(mktemp)
+
+  cp "$SHARES_CONF" "$TEMP_FILE" || error "Failed to copy shares conf"
+
+  # Ensure file ends with newline
+  if [ -s "$TEMP_FILE" ] && [ -n "$(tail -n1 -- "$TEMP_FILE")" ]; then
+    echo >> "$TEMP_FILE"
+  fi
+
+  cat <<EOF >> "$TEMP_FILE"
+
+[$share_name]
+   path = $share_path
+   browsable = $smb_browsable
+   writable = $smb_writable
+   guest ok = $( [ "$anonymous_enabled" = "true" ] && echo yes || echo no )
+   valid users = $valid_users
+EOF
+
+  # Validate full config view
+  testparm -s "$SMB_CONF" >/dev/null 2>&1 || { rm -f "$TEMP_FILE"; error "Configuration error in smb.conf after share create"; }
+
+  mv "$TEMP_FILE" "$SHARES_CONF" || { rm -f "$TEMP_FILE"; error "Failed to update shares conf"; }
+  chmod 0644 "$SHARES_CONF" || true
+
+  reload_samba_ad_if_active
+
+cat <<EOF
+Shared folder successfully created
+EOF
+}
+
+delete_share() {
+  local share_name="$1"
+  [ -z "$share_name" ] && error "Required parameters for deletion are not set"
+
+  share_name="$(printf '%s' "$share_name" | awk '{$1=$1; print}')"
+  log "AD/DC Delete request for share: '$share_name'"
+
+  ensure_include_file
+  ensure_include_in_smbconf
+
+  local exists
+  exists=$(awk -v tgt="$share_name" '
+    function trim(s){ gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
+    /^\[.*\]$/ {
+      name=substr($0,2,length($0)-2)
+      name=trim(name)
+      if (name==tgt) { found=1 }
+    }
+    END{ print (found?1:0) }
+  ' "$SHARES_CONF")
+
+  if [ "$exists" != "1" ]; then
+    error "Shared folder [$share_name] not found"
+  fi
+
+  remove_share_section "$share_name"
+
+  # Validate full config
+  testparm -s "$SMB_CONF" >/dev/null 2>&1 || error "Configuration error after deletion (testparm failed)"
+
+  reload_samba_ad_if_active
+
+cat <<EOF
+Shared folder successfully removed from configuration
+EOF
+}
+
+user_exists_local() {
+  id "$1" >/dev/null 2>&1
+}
+
+first_user_from_valid_users() {
+  # вход: CSV "user1,user2,nobody"
+  # выход: первый не-empty и не-nobody
+  printf '%s\n' "$1" \
+    | tr ',' '\n' \
+    | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' \
+    | awk 'BEGIN{IGNORECASE=1} $0!="" && tolower($0)!="nobody" {print; exit}'
+}
+
+update_share() {
+  local share_name="$1"
+  local share_path="$2"
+  local access_user="$3"
+  local access_type="$4"
+  local allowed_users="$5"
+  local u_delete_prev_allowed="$6"
+  local anonymous_enabled="$7"
+  local browsable="$8"
+
+  [ -z "$share_name" ] && error "share_name is required for update"
+
+  ensure_include_file
+  ensure_include_in_smbconf
+
+  local cur
+  cur=$(get_share_current "$share_name")
+
+  local cur_enabled cur_browsable
+  cur_enabled=$(echo "$cur" | jq -r '.enabled // true')
+  cur_browsable=$(echo "$cur" | jq -r '.browsable // (.enabled // true)')
+
+  local smb_browsable
+  if [ -z "$browsable" ]; then
+    if [ "$cur_enabled" = "true" ]; then
+      smb_browsable="yes"
+    else
+      smb_browsable="no"
+    fi
+  else
+    if [ "$browsable" = "false" ]; then
+      smb_browsable="no"
+    else
+      smb_browsable="yes"
+    fi
+  fi
+
+  [ -z "$share_path" ]   && share_path=$(echo "$cur" | jq -r '.share_path')
+  [ -z "$access_user" ]  && access_user=$(echo "$cur" | jq -r '.access_user // empty')
+  [ -z "$access_type" ]  && access_type=$(echo "$cur" | jq -r '.access_type // "ro"')
+
+  if [ -z "$allowed_users" ]; then
+    if [ "${u_delete_prev_allowed,,}" != "true" ]; then
+      allowed_users=$(echo "$cur" | jq -r '.allowed_users // empty')
+    fi
+  fi
+
+  [ -z "$share_path" ]  && error "share_path unresolved"
+  [ -z "$access_type" ] && error "access_type unresolved"
+
+  local cur_owner cur_allowed cur_anon
+  cur_owner=$(echo "$cur" | jq -r '.access_user // empty')
+  cur_allowed=$(echo "$cur" | jq -r '.allowed_users // empty')
+  cur_anon=$(echo "$cur" | jq -r '(.anonymous_enabled // false) | tostring')
+
+  if [ -z "$access_user" ]; then
+    access_user=$(first_user_from_valid_users "$cur_allowed")
+  fi
+
+  if [ -z "$anonymous_enabled" ]; then
+    if [ "$cur_anon" = "true" ]; then
+      anonymous_enabled="true"
+    else
+      anonymous_enabled="false"
+    fi
+  fi
+
+  if [ "$anonymous_enabled" != "true" ] && [ -z "$access_user" ]; then
+    error "access_user is required when anonymous access is disabled"
+  fi
+
+  local old_allowed_clean new_users_clean
+  old_allowed_clean=$(printf '%s\n' "$cur_allowed" | csv_to_lines | awk -v own="$cur_owner" '$0 != own')
+  new_users_clean=$(printf '%s\n' "${allowed_users:-}" | csv_to_lines | awk -v own="$access_user" '$0 != own')
+
+  local merged
+  if [ "${u_delete_prev_allowed,,}" = "true" ]; then
+    merged="$new_users_clean"
+  else
+    merged=$( { printf '%s\n' "$old_allowed_clean"; printf '%s\n' "$new_users_clean"; } | csv_to_lines )
+  fi
+
+  local final_allowed=""
+  if [ "$access_type" != "guest" ]; then
+    if [ -n "$merged" ]; then
+      final_allowed=$( { printf '%s\n' "$access_user"; printf '%s\n' "$merged"; } | csv_to_lines | join_csv )
+    else
+      final_allowed="$access_user"
+    fi
+  fi
+
+  if [ "$anonymous_enabled" = "true" ]; then
+    if [ -n "$final_allowed" ]; then
+      final_allowed=$(printf '%s\nnobody\n' "$final_allowed" | csv_to_lines | join_csv)
+    else
+      final_allowed="nobody"
+    fi
+  fi
+
+  if [ "$anonymous_enabled" != "true" ] && [ -n "$final_allowed" ]; then
+    final_allowed=$(strip_nobody "$final_allowed")
+  fi
+
+  mkdir -p "$share_path"
+  if [ -n "$access_user" ] && user_exists_local "$access_user"; then
+    local user_group
+    user_group=$(id -gn "$access_user")
+    chown -R "$access_user":"$user_group" "$share_path" || true
+  fi
+
+  if [ "$access_type" = "rw" ]; then
+    chmod 2770 "$share_path" || true
+  else
+    chmod 2750 "$share_path" || true
+  fi
+
+  if [ "$anonymous_enabled" = "true" ]; then
+    chmod 2775 "$share_path" || true
+  fi
+
+  apply_fs_acl_for_valid_users "$share_path" "$final_allowed" "$access_user" "$access_type"
+
+  remove_share_section "$share_name"
+
+  local conf="$SHARES_CONF"
+
+  if [ -s "$conf" ] && [ "$(tail -c1 -- "$conf" | od -An -t x1 | tr -d ' ')" != "0a" ]; then
+    echo >> "$conf"
+  fi
+
+  if [ -s "$conf" ] && [ -n "$(tail -n1 -- "$conf")" ]; then
+    echo >> "$conf"
+  fi
+
+  local smb_writable
+  if [ "$access_type" = "rw" ]; then
+    smb_writable="yes"
+  else
+    smb_writable="no"
+  fi
+
+  {
+    echo "[$share_name]"
+    echo "   path = $share_path"
+    echo "   browsable = $smb_browsable"
+    echo "   writable = $smb_writable"
+    echo "   guest ok = $( [ "$anonymous_enabled" = "true" ] && echo yes || echo no )"
+    [ -n "$final_allowed" ] && echo "   valid users = $final_allowed"
+  } >> "$conf"
+
+  testparm -s "$SMB_CONF" >>"$LOG_FILE" 2>&1 || error "Configuration error after update"
+
+  reload_samba_ad_if_active
+
+cat <<EOF
+Shared folder successfully updated
+EOF
+}
+
+# DEPLOY UNDEPLOY
+
+deploy_samba_share() {
+  check_samba_installed
+
+  ensure_include_file
+  ensure_include_in_smbconf
+
+  testparm -s "$SMB_CONF" >/dev/null 2>&1 || error "Invalid samba config after deploy"
+
+  mkdir -p "$(dirname "$DEPLOY_MARK")" || true
+  touch "$DEPLOY_MARK" || true
+
+  reload_samba_ad_if_active
+
+cat <<EOF
+Samba shares module deployed for AD/DC. Include is enabled.
+EOF
+}
+
+
+undeploy_samba_share() {
+  # after undeploy delete include and mark
+  if include_present; then
+    remove_include_from_smbconf
+    testparm -s "$SMB_CONF" >/dev/null 2>&1 || error "Invalid samba config after undeploy"
+    reload_samba_ad_if_active
+  fi
+
+  rm -f "$DEPLOY_MARK" || true
+
+cat <<EOF
+AD/DC detected: shares module undeployed (include removed, mark cleared).
+EOF
+}
+
+
+start_samba_share() {
+  ensure_include_file
+  ensure_include_in_smbconf
+
+  testparm -s "$SMB_CONF" >/dev/null 2>&1 || error "Invalid samba config after start"
+  reload_samba_ad_if_active
+
+  local shares_json
+  shares_json=$(augment_shares_with_owner "$(get_samba_shares)")
+
+  echo "{
+    \"shares\": $shares_json,
+    \"en\": \"AD/DC: shares include enabled\"
+  }"
+}
+
+
+stop_samba_share() {
+  if include_present; then
+    remove_include_from_smbconf
+    testparm -s "$SMB_CONF" >/dev/null 2>&1 || error "Invalid samba config after stop"
+    reload_samba_ad_if_active
+  fi
+
+  local shares_json
+  shares_json="[]"
+
+  echo "{
+    \"shares\": $shares_json,
+    \"en\": \"AD/DC: shares include disabled\"
+  }"
+}
+
+
+status_samba_share() {
+  local samba_status
+  local state
+  local deployed
+  local started
+  local shares_json
+
+  # service status (AD/DC)
+  if systemctl is-active samba.service >/dev/null 2>&1; then
+    samba_status="active"
+  else
+    samba_status="inactive"
+  fi
+
+  if [ -f "$DEPLOY_MARK" ]; then
+    deployed=true
+    state="deployed"
+  else
+    deployed=false
+    state="undeployed"
+  fi
+
+  # started в AD/DC = include
+  if include_present; then
+    started=true
+  else
+    started=false
+  fi
+
+  # shares: sees only managed, from SHARES_CONF
+  shares_json=$(augment_shares_with_owner "$(get_managed_shares)")
+
+  cat <<EOF
+{
+  "status": "ok",
+  "state": "$state",
+  "deployed": $deployed,
+  "started": $started,
+  "samba_service": "$samba_status",
+  "shares": $shares_json,
+  "message": {
+    "ru": "Состояние Samba (AD/DC): $state",
+    "en": "Samba state (AD/DC): $state"
+  }
+}
+EOF
+  return 0
+}
+
+
+backup_all() {
+  local backup_name="$1"
+  local overwrite_existing_backup="$2"
+
+  local base_dir="/var/lib/alterator/service/service-samba-share"
+  local config_dir="$base_dir/config-backup"
+  local data_dir="$base_dir/backups"
+
+  mkdir -p "$config_dir" "$data_dir" || error "Failed to create backup directories"
+
+  if [ -z "$backup_name" ] || [ "$backup_name" = "null" ]; then
+    local ts
+    ts=$(date '+%Y%m%d-%H%M%S')
+    backup_name="smb-$ts"
+  fi
+
+  local config_file="$config_dir/${backup_name}.conf"
+  local data_file="$data_dir/${backup_name}.tar.gz"
+
+  if [ "$overwrite_existing_backup" != "true" ]; then
+    if [ -e "$config_file" ] || [ -e "$data_file" ]; then
+      echo "{
+      \"status\": \"skipped\",
+      \"config\": $( [ -e "$config_file" ] && printf '\"%s\"' "$config_file" || echo null ),
+      \"data\": $( [ -e "$data_file" ] && printf '\"%s\"' "$data_file" || echo null ),
+      \"message\": {
+        \"ru\": \"Бэкап с таким именем уже существует — перезапись отключена\",
+        \"en\": \"Backup with the same name already exists — overwrite is disabled\"
+        }
+      }"
+      return 2
+    fi
+  fi
+
+  # Config backup: include smb.conf and shares conf (so AD/DC has full picture)
+  {
+    echo "# --- $SMB_CONF ---"
+    cat "$SMB_CONF" 2>/dev/null || true
+    echo
+    echo "# --- $SHARES_CONF ---"
+    cat "$SHARES_CONF" 2>/dev/null || true
+  } > "$config_file" || error "Failed to create config backup"
+
+  # Collect share paths from resolved config
+  local list
+  list=$(mktemp) || error "Cannot create temp file"
+  get_samba_shares \
+    | jq -r '.[].share_path' \
+    | sed '/^$/d' \
+    | sort -u \
+    | while IFS= read -r p; do
+        if [ -e "$p" ]; then
+          printf '%s\0' "$p"
+        fi
+      done \
+    > "$list"
+
+  local made_data=false
+  if [ -s "$list" ]; then
+    if tar --null -czf "$data_file" --files-from="$list"; then
+      made_data=true
+    else
+      rm -f "$list"
+      error "Failed to create data archive"
+    fi
+  fi
+  rm -f "$list"
+
+  if $made_data; then
+    echo "{
+      \"status\": \"success\",
+      \"config\": \"$config_file\",
+      \"data\": \"$data_file\",
+      \"message\": {
+        \"ru\": \"Бэкап успешно выполнен\",
+        \"en\": \"Backup completed successfully\"
+      }
+    }"
+  else
+    echo "{
+      \"status\": \"success\",
+      \"config\": \"$config_file\",
+      \"data\": null,
+      \"message\": {
+        \"ru\": \"Бэкап конфигурации выполнен, архив с данными не найдено\",
+        \"en\": \"Config backup completed, but achieve not found\"
+      }
+    }"
+  fi
+}
+
+restore_all() {
+  local backup_name="$1"
+
+  local base_dir="/var/lib/alterator/service/service-samba-share"
+  local config_dir="$base_dir/config-backup"
+  local data_dir="$base_dir/backups"
+
+  mkdir -p "$config_dir" "$data_dir" || error "Failed to create backup directories"
+
+  local config_file
+  local data_file
+
+  if [ -n "$backup_name" ] && [ "$backup_name" != "null" ]; then
+    case "$backup_name" in
+      *.conf)   backup_name="${backup_name%.conf}" ;;
+      *.tar.gz) backup_name="${backup_name%.tar.gz}" ;;
+    esac
+    config_file="$config_dir/${backup_name}.conf"
+    data_file="$data_dir/${backup_name}.tar.gz"
+    [ ! -f "$config_file" ] && error "Config backup not found: $config_file"
+  else
+    config_file=$(find "$config_dir" -maxdepth 1 -type f -name '*.conf' -printf '%T@ %p\n' 2>/dev/null \
+                  | sort -nr | head -n1 | cut -d' ' -f2-)
+    [ -z "$config_file" ] && error "There are no config backups available"
+
+    local base_name
+    base_name=$(basename "$config_file" .conf)
+    data_file="$data_dir/${base_name}.tar.gz"
+  fi
+
+  # AD/DC: restore is tricky because backup contains two concatenated files
+  ensure_include_file
+  ensure_include_in_smbconf
+
+  awk '
+    BEGIN{in_shares=0}
+    /^# --- \/etc\/samba\/shares\.d\/samba-shares\.conf ---/ {in_shares=1; next}
+    /^# --- \/etc\/samba\/smb\.conf ---/ {in_shares=0}
+    { if(in_shares) print }
+  ' "$config_file" > "$SHARES_CONF" || error "Failed to restore shares conf"
+
+  testparm -s "$SMB_CONF" >/dev/null 2>&1 || error "Restored config is invalid (testparm failed)"
+
+  reload_samba_ad_if_active
+
+  local restored_data=false
+  if [ -f "$data_file" ]; then
+    if tar -xzf "$data_file" -C /; then
+      restored_data=true
+    else
+      error "Failed to restore data from archive"
+    fi
+  fi
+
+  if $restored_data; then
+    echo "{
+      \"status\": \"restored\",
+      \"config\": \"$config_file\",
+      \"data\": \"$data_file\",
+      \"message\": {
+        \"ru\": \"Бэкап успешно восстановлен\",
+        \"en\": \"Backup successfully restored\"
+      }
+    }"
+  else
+    echo "{
+      \"status\": \"restored\",
+      \"config\": \"$config_file\",
+      \"data\": null,
+      \"message\": {
+        \"ru\": \"Восстановлен только конфиг шар, архив данных не найден\",
+        \"en\": \"Restored shares config only, data archive not found\"
+      }
+    }"
+  fi
+}
+
+enum_value() {
+  local expr="$1"
+  jq -r "$expr
+    | if . == null then
+        empty
+      elif type == \"object\" then
+        (keys_unsorted[0] // empty)
+      elif type == \"string\" then
+        .
+      else
+        empty
+      end"
+}
+
+# MAIN
+
+[ "$EUID" -ne 0 ] && error "Root required"
+
+# Console wrapper is optional; AD backend can work without it,
+# but we keep the same behavior as the main script.
+CLI_WRAPPER="/usr/bin/service-samba-share-cli"
+
+if [ ! -p /dev/stdin ]; then
+  if [ -x "$CLI_WRAPPER" ]; then
+    if [ $# -eq 0 ]; then
+      exec "$CLI_WRAPPER" status
+    else
+      exec "$CLI_WRAPPER" "$@"
+    fi
+  fi
+fi
+
+input="{}"
+if [ -p /dev/stdin ]; then
+  read -r input || input="{}"
+fi
+
+operation=$(echo "$input" | enum_value '.operation')
+
+if [ -z "$operation" ] && [ $# -gt 0 ]; then
+  operation="$1"
+fi
+
+# CREATE
+c_share_name=$(echo "$input" | jq -r '.operation.create.share_name // empty')
+c_share_path=$(echo "$input" | jq -r '.operation.create.share_path // empty')
+c_access_user=$(echo "$input" | jq -r '.operation.create.access_user // empty')
+c_access_type=$(echo "$input" | enum_value '.operation.create.access_type')
+c_allowed_users=$(echo "$input" | jq -r '.operation.create.allowed_users // empty')
+c_anonymous_enabled=$(echo "$input" | jq -r '.operation.create.anonymous_enabled // empty')
+c_browsable=$(echo "$input" | jq -r '.operation.create.browsable // empty')
+
+# UPDATE
+u_share_name=$(echo "$input" | jq -r '.operation.update.share_name // empty')
+u_share_path=$(echo "$input" | jq -r '.operation.update.share_path // empty')
+u_access_user=$(echo "$input" | jq -r '.operation.update.access_user // empty')
+u_access_type=$(echo "$input" | enum_value '.operation.update.access_type')
+u_allowed_users=$(echo "$input" | jq -r '.operation.update.allowed_users // empty')
+u_delete_prev_allowed=$(echo "$input" | jq -r '.operation.update.delete_prev_allowed // empty')
+case "${u_delete_prev_allowed,,}" in
+  true|1|yes|on) u_delete_prev_allowed=true ;;
+  *)             u_delete_prev_allowed=false ;;
+esac
+u_anonymous_enabled=$(
+  echo "$input" | jq -r '
+    if (.operation.update | has("anonymous_enabled")) then
+      (if .operation.update.anonymous_enabled then "true" else "false" end)
+    else
+      ""
+    end
+  '
+)
+
+u_browsable=$(
+  echo "$input" | jq -r '
+    if (.operation.update | has("browsable")) then
+      (if .operation.update.browsable then "true" else "false" end)
+    else
+      ""
+    end
+  '
+)
+
+# DELETE
+d_share_name=$(echo "$input" | jq -r '.operation.delete.share_name // empty')
+
+backup_name=$(echo "$input" | jq -r '.backup_name // empty')
+overwrite_existing_backup=$(echo "$input" | jq -r '.overwrite_existing_backup // false')
+
+to_bool() {
+  case "${1,,}" in
+    true|1|yes|on) echo true ;;
+    *)             echo false ;;
+  esac
+}
+
+c_anonymous_enabled=$(to_bool "$c_anonymous_enabled")
+c_browsable=$(to_bool "$c_browsable")
+overwrite_existing_backup=$(to_bool "$overwrite_existing_backup")
+
+case "$operation" in
+  create)
+    [ -z "$c_share_name"  ] && error "create.share_name is required"
+    [ -z "$c_share_path"  ] && error "create.share_path is required"
+    [ -z "$c_access_user" ] && error "create.access_user is required"
+    [ -z "$c_access_type" ] && error "create.access_type is required"
+    create_share "$c_share_name" "$c_share_path" "$c_access_user" "$c_access_type" "$c_allowed_users" "$c_anonymous_enabled" "$c_browsable"
+    ;;
+
+  update)
+    [ -z "$u_share_name" ] && error "update.share_name is required"
+    update_share "$u_share_name" "$u_share_path" "$u_access_user" "$u_access_type" "$u_allowed_users" "$u_delete_prev_allowed" "$u_anonymous_enabled" "$u_browsable"
+    ;;
+
+  delete)
+    [ -z "$d_share_name" ] && error "delete.share_name is required"
+    delete_share "$d_share_name"
+    ;;
+
+  status|"")
+    status_samba_share
+    ;;
+
+  deploy)   deploy_samba_share ;;
+  undeploy) undeploy_samba_share ;;
+  start)    start_samba_share ;;
+  stop)     stop_samba_share ;;
+  backup)   backup_all "$backup_name" "$overwrite_existing_backup" ;;
+  restore)  restore_all "$backup_name" ;;
+
+  *)
+    error "Unknown operation: $operation"
+    ;;
+esac
+
+exit 0

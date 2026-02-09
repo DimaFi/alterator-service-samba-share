@@ -33,8 +33,8 @@ It allows you to create, delete, modify, start, stop and inspect Samba shares, a
 | Main script                    | CLI script for managing Samba shares     | `/usr/bin/service-samba-shares`                                 |
 | Backend file                   | Backend logic for Alterator              | `/usr/share/alterator/backends/service-samba-shares.backend`    |
 | Alterator service description  | `.service` file for Alterator interface  | `/usr/share/alterator/service/service-samba-shares.service`     |
-| Configuration backup directory | Storage for backups (used by the module) | `/var/lib/alterator/service/service-samba-shares/config-backup` |
-| Data backup/restore directory  | Additional data used for backup/restore  | `/var/lib/alterator/service/service-samba-shares/backup`        |
+| Configuration backup directory | Storage for backups (used by the module) | `/var/lib/alterator/service/service-samba-shares/config-backup/...` |
+| Data backup/restore directory  | Additional data used for backup/restore  | `/var/lib/alterator/service/service-samba-shares/backups/...`        |
 
 ---
 
